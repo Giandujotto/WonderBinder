@@ -81,7 +81,9 @@ export function createYugiohProvider(db: SQLiteDatabase): CardCatalogProvider {
       return cached(`ygoprodeck:search:${normalizeText(trimmed)}`, async () => rankByName(await liveCards(trimmed, signal), trimmed).slice(0, 20));
     },
     async getPrintings(card) {
-      const prints = (await getYugiohIndexPrints(db, card.externalId).catch(() => [])).map((print) => ({
+      // A scanned card arrives with a printing id ("passcode:set number:rarity").
+      const passcode = yugiohPasscode(card.externalId);
+      const prints = (await getYugiohIndexPrints(db, passcode).catch(() => [])).map((print) => ({
         setName: print.setName,
         setNumber: print.setNumber,
         rarity: print.rarity,
@@ -90,7 +92,7 @@ export function createYugiohProvider(db: SQLiteDatabase): CardCatalogProvider {
       }));
       const source = prints.length
         ? prints
-        : (liveSets.get(card.externalId) ?? []).map((set) => ({
+        : (liveSets.get(passcode) ?? []).map((set) => ({
             setName: set.set_name ?? '',
             setNumber: set.set_code ?? '',
             rarity: set.set_rarity ?? '',
@@ -101,7 +103,7 @@ export function createYugiohProvider(db: SQLiteDatabase): CardCatalogProvider {
         .filter((print) => print.setName)
         .map((print) => ({
           ...card,
-          externalId: `${card.externalId}:${print.setNumber}:${print.rarity}`,
+          externalId: `${passcode}:${print.setNumber}:${print.rarity}`,
           language: print.language,
           name: print.language === 'en' ? card.nameEn ?? card.name : card.nameIt ?? card.name,
           setName: print.setName,

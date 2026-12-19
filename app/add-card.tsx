@@ -6,7 +6,6 @@ import { SafeAreaView } from 'react-native-safe-area-context';
 import {
   ActivityIndicator,
   Alert,
-  Image,
   KeyboardAvoidingView,
   Platform,
   Pressable,
@@ -19,40 +18,40 @@ import {
 import { addCard, CONDITIONS, GAMES, getCard, getGame, updateCard, type BinderCard, type GameId, type NewCard } from '../src/db/cards';
 import { storedExternalId, useCatalogProviders } from '../src/catalog';
 import type { CatalogCard, CatalogPrinting } from '../src/catalog/types';
-import { CardArt, Chip, ScreenHeader, SectionLabel } from '../src/components/ui';
-import { takePendingPhoto } from '../src/photoHandoff';
+import { CardArt, Chip, IconButton, ScreenHeader, SectionLabel } from '../src/components/ui';
+import { takePendingScan } from '../src/scanHandoff';
 import { colors, radius, type } from '../src/theme';
 
 const setKeyOf = (printing: CatalogPrinting) => printing.setId ?? printing.setCode ?? printing.setName ?? printing.externalId;
 const numberLabel = (printing: CatalogPrinting | undefined) =>
   printing ? printing.collectorNumberLabel ?? (printing.collectorNumber ? `#${printing.collectorNumber}` : '—') : '—';
 
-async function saveImageLocally(uri: string, prefix: string, remote: boolean): Promise<string> {
+/** Keeps a copy of the catalog image on the device, so the binder works offline. */
+async function saveImageLocally(uri: string, prefix: string): Promise<string> {
   if (Platform.OS === 'web') return uri;
   const directory = new Directory(Paths.document, 'card-photos');
   if (!directory.exists) directory.create({ intermediates: true });
   const extension = uri.split('?')[0].match(/\.(jpe?g|png|webp)$/i)?.[0] ?? '.jpg';
   const target = new File(directory, `${prefix}-${Date.now()}${extension}`);
-  if (remote) await File.downloadFileAsync(uri, target);
-  else await new File(uri).copy(target);
+  await File.downloadFileAsync(uri, target);
   return target.uri;
 }
 
 export default function AddCardScreen() {
   const db = useSQLiteContext();
   const providers = useCatalogProviders();
-  const params = useLocalSearchParams<{ photoUri?: string; game?: string; cardId?: string }>();
+  const params = useLocalSearchParams<{ game?: string; cardId?: string }>();
   const editingId = params.cardId ? Number(params.cardId) : null;
   const isEditing = editingId !== null && Number.isFinite(editingId);
 
   const [existing, setExisting] = useState<BinderCard | null>(null);
   const [game, setGame] = useState<GameId>(getGame(params.game).id);
-  const [photoUri, setPhotoUri] = useState<string | undefined>(params.photoUri);
   const [name, setName] = useState('');
   const [manualSet, setManualSet] = useState('');
   const [collectorNumber, setCollectorNumber] = useState('');
   const [quantity, setQuantity] = useState(1);
   const [condition, setCondition] = useState('Near Mint');
+  const [foil, setFoil] = useState(false);
 
   const [query, setQuery] = useState('');
   const [results, setResults] = useState<CatalogCard[]>([]);
@@ -66,6 +65,7 @@ export default function AddCardScreen() {
   const [selectedPrintingId, setSelectedPrintingId] = useState('');
   const [openMenu, setOpenMenu] = useState<'set' | 'printing' | null>(null);
   const [saving, setSaving] = useState(false);
+  const [scanNote, setScanNote] = useState('');
 
   const currentGame = getGame(game);
   const provider = providers[game];
@@ -82,13 +82,35 @@ export default function AddCardScreen() {
       setCollectorNumber(card.collectorNumber ?? '');
       setQuantity(card.quantity);
       setCondition(card.condition);
+      setFoil(card.foil);
     });
   }, [db, editingId, isEditing]);
 
-  // A photo taken from this screen comes back through the hand-off store.
+  // A card recognized by the scanner comes back through the hand-off store.
   useFocusEffect(useCallback(() => {
-    const uri = takePendingPhoto();
-    if (uri) setPhotoUri(uri);
+    const scan = takePendingScan();
+    if (!scan) return;
+    setOpenMenu(null);
+    setResults([]);
+    if (scan.kind === 'card') {
+      setPrintings([]);
+      setSelectedSetKey('');
+      setSelectedPrintingId('');
+      setPrintingsNote('');
+      setPrintingsLoading(true);
+      setSelected(scan.card);
+      setName(scan.card.nameIt ?? scan.card.name);
+      setQuery('');
+      setScanNote(scan.via === 'code'
+        ? 'Riconosciuta dal codice stampato: controlla set e versione.'
+        : 'Riconosciuta dal nome: scegli set e versione della tua copia.');
+    } else {
+      setSelected(null);
+      setQuery(scan.query);
+      setScanNote(scan.query
+        ? 'Non ho riconosciuto la carta con certezza: ho cercato il nome letto, scegli tra i risultati.'
+        : 'Non sono riuscito a leggere la carta: riprova con più luce o cerca per nome.');
+    }
   }, []));
 
   // Debounced catalog search.
@@ -167,6 +189,8 @@ export default function AddCardScreen() {
 
   const switchGame = (id: GameId) => {
     setGame(id);
+    setSearching(false);
+    setScanNote('');
     setQuery('');
     setResults([]);
     setSelected(null);
@@ -177,6 +201,7 @@ export default function AddCardScreen() {
   const chooseCard = (card: CatalogCard) => {
     resetPrintings(true);
     setSelected(card);
+    setScanNote('');
     setName(card.nameIt ?? card.name);
     setQuery('');
     setResults([]);
@@ -205,10 +230,8 @@ export default function AddCardScreen() {
       if (chosen && provider.resolve) chosen = await provider.resolve(chosen).catch(() => chosen);
 
       let imageUri: string | null = existing?.imageUri ?? null;
-      if (photoUri && photoUri !== existing?.imageUri) {
-        imageUri = await saveImageLocally(photoUri, 'card', false);
-      } else if (chosen?.imageUrl) {
-        imageUri = await saveImageLocally(chosen.imageUrl, 'catalog', true).catch((error) => {
+      if (chosen?.imageUrl) {
+        imageUri = await saveImageLocally(chosen.imageUrl, 'catalog').catch((error) => {
           console.warn('Unable to cache catalog image locally', error);
           return chosen?.imageUrl ?? null;
         });
@@ -236,7 +259,7 @@ export default function AddCardScreen() {
 
       if (existing) {
         // Keep catalog data (rarity, colours, type, names…) unless a new catalog card was picked.
-        await updateCard(db, { ...existing, ...catalogFields, game, quantity, condition, imageUri });
+        await updateCard(db, { ...existing, ...catalogFields, game, quantity, condition, foil: game !== 'yugioh' && foil, imageUri });
       } else {
         await addCard(db, {
           game,
@@ -256,6 +279,7 @@ export default function AddCardScreen() {
           ...catalogFields,
           quantity,
           condition,
+          foil: game !== 'yugioh' && foil,
           imageUri,
         });
       }
@@ -268,8 +292,6 @@ export default function AddCardScreen() {
       setSaving(false);
     }
   };
-
-  const previewUri = photoUri ?? printing?.imageUrl ?? selected?.imageUrl ?? existing?.imageUri;
 
   return (
     <SafeAreaView style={styles.safeArea} edges={['top', 'bottom']}>
@@ -287,22 +309,31 @@ export default function AddCardScreen() {
           {/* Catalog search */}
           {!selected && (
             <View style={styles.searchBlock}>
-              <View style={[styles.searchBox, { borderColor: query ? currentGame.color : colors.border }]}>
-                <Text style={styles.searchIcon}>⌕</Text>
-                <TextInput
-                  value={query}
-                  onChangeText={setQuery}
-                  placeholder={`Cerca una carta ${currentGame.label}`}
-                  placeholderTextColor={colors.muted}
-                  style={styles.searchInput}
-                  returnKeyType="search"
-                  autoCorrect={false}
-                  autoFocus={!isEditing && !params.photoUri}
-                  accessibilityLabel={`Cerca carte ${currentGame.label}`}
+              <View style={styles.searchRow}>
+                <View style={[styles.searchBox, { borderColor: query ? currentGame.color : colors.border }]}>
+                  <Text style={styles.searchIcon}>⌕</Text>
+                  <TextInput
+                    value={query}
+                    onChangeText={setQuery}
+                    placeholder={`Cerca una carta ${currentGame.label}`}
+                    placeholderTextColor={colors.muted}
+                    style={styles.searchInput}
+                    returnKeyType="search"
+                    autoCorrect={false}
+                    autoFocus={!isEditing}
+                    accessibilityLabel={`Cerca carte ${currentGame.label}`}
+                  />
+                  {searching && hasQuery ? <ActivityIndicator color={currentGame.color} size="small" /> : null}
+                  {query && !(searching && hasQuery) ? <Pressable onPress={() => { setQuery(''); setScanNote(''); }} hitSlop={8}><Text style={styles.clear}>×</Text></Pressable> : null}
+                </View>
+                <IconButton
+                  label="◎"
+                  tint={currentGame.color}
+                  accessibilityLabel={`Scansiona una carta ${currentGame.label}`}
+                  onPress={() => router.push({ pathname: '/camera', params: { game, returnTo: 'add-card' } })}
                 />
-                {searching && hasQuery ? <ActivityIndicator color={currentGame.color} size="small" /> : null}
-                {query && !searching ? <Pressable onPress={() => setQuery('')} hitSlop={8}><Text style={styles.clear}>×</Text></Pressable> : null}
               </View>
+              {scanNote ? <Text style={[styles.hint, { color: currentGame.color }]}>{scanNote}</Text> : null}
               <Text style={styles.hint}>{(hasQuery && searchError) || provider.searchHint}</Text>
               {hasQuery && !searching && !searchError && results.length === 0 && (
                 <Text style={styles.hint}>Nessun risultato: puoi inserire la carta a mano qui sotto.</Text>
@@ -333,6 +364,7 @@ export default function AddCardScreen() {
           {/* Chosen card */}
           {selected && (
             <View style={[styles.selectedPanel, { borderColor: currentGame.border }]}>
+              {scanNote ? <Text style={[styles.hint, styles.scanNote, { color: currentGame.color }]}>{scanNote}</Text> : null}
               <View style={styles.selectedTop}>
                 <CardArt uri={printing?.imageUrl ?? selected.imageUrl} game={currentGame} width={112} />
                 <View style={styles.selectedCopy}>
@@ -428,14 +460,6 @@ export default function AddCardScreen() {
                   <Pressable onPress={() => setQuantity((q) => Math.min(999, q + 1))} style={styles.stepperButton} accessibilityLabel="Aumenta quantità"><Text style={styles.stepperText}>+</Text></Pressable>
                 </View>
               </View>
-              <Pressable
-                style={({ pressed }) => [styles.photoButton, pressed && styles.pressed]}
-                onPress={() => router.push({ pathname: '/camera', params: { game, returnTo: 'add-card' } })}
-                accessibilityLabel="Scatta una foto della carta"
-              >
-                {photoUri ? <Image source={{ uri: photoUri }} style={styles.photoThumb} /> : <Text style={styles.photoIcon}>◎</Text>}
-                <Text style={styles.photoText}>{photoUri ? 'Rifai foto' : 'Foto'}</Text>
-              </Pressable>
             </View>
             <Text style={[styles.fieldLabel, styles.fieldSpacing]}>Condizione</Text>
             <View style={styles.conditions}>
@@ -444,9 +468,17 @@ export default function AddCardScreen() {
               ))}
             </View>
             <Text style={styles.hint}>{condition}</Text>
+            {game !== 'yugioh' ? (
+              <>
+                <Text style={[styles.fieldLabel, styles.fieldSpacing]}>Finitura</Text>
+                <View style={styles.conditions}>
+                  <Chip label="Normale" active={!foil} color={currentGame.color} onPress={() => setFoil(false)} />
+                  <Chip label={game === 'pokemon' ? 'Holo / Reverse' : 'Foil'} active={foil} color={currentGame.color} onPress={() => setFoil(true)} />
+                </View>
+              </>
+            ) : null}
           </View>
 
-          {previewUri && photoUri ? <Text style={styles.hint}>Verrà salvata la tua foto al posto dell’immagine del catalogo.</Text> : null}
         </ScrollView>
 
         <View style={styles.footer}>
@@ -495,7 +527,9 @@ const styles = StyleSheet.create({
   pressed: { opacity: 0.7 },
   gameRow: { gap: 8, paddingBottom: 18 },
   searchBlock: { marginBottom: 22 },
-  searchBox: { minHeight: 54, flexDirection: 'row', alignItems: 'center', gap: 10, backgroundColor: colors.surface, borderRadius: radius.md, borderWidth: 1.5, paddingHorizontal: 14 },
+  searchRow: { flexDirection: 'row', alignItems: 'center', gap: 10 },
+  scanNote: { marginTop: 0, marginBottom: 10 },
+  searchBox: { flex: 1, minHeight: 54, flexDirection: 'row', alignItems: 'center', gap: 10, backgroundColor: colors.surface, borderRadius: radius.md, borderWidth: 1.5, paddingHorizontal: 14 },
   searchIcon: { color: colors.textSecondary, fontSize: 22, marginTop: -3 },
   searchInput: { flex: 1, color: colors.text, fontSize: 16, paddingVertical: 12 },
   clear: { color: colors.textSecondary, fontSize: 24, paddingHorizontal: 4 },
@@ -537,10 +571,6 @@ const styles = StyleSheet.create({
   stepperButton: { width: 48, height: 48, alignItems: 'center', justifyContent: 'center' },
   stepperText: { color: colors.text, fontSize: 22, fontWeight: '600' },
   stepperValue: { color: colors.text, fontSize: 17, fontWeight: '800', minWidth: 36, textAlign: 'center' },
-  photoButton: { flexDirection: 'row', alignItems: 'center', gap: 10, minHeight: 48, paddingHorizontal: 14, borderRadius: radius.sm, borderWidth: 1, borderColor: colors.border, backgroundColor: colors.surface },
-  photoIcon: { color: colors.textSecondary, fontSize: 20 },
-  photoThumb: { width: 26, height: 36, borderRadius: 4 },
-  photoText: { color: colors.text, fontSize: 14, fontWeight: '700' },
   conditions: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
   footer: { paddingHorizontal: 20, paddingTop: 12, paddingBottom: 8, borderTopWidth: 1, borderTopColor: colors.border, backgroundColor: colors.background },
   saveButton: { minHeight: 54, borderRadius: radius.md, alignItems: 'center', justifyContent: 'center' },

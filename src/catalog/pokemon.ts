@@ -4,6 +4,13 @@ import type { CardCatalogProvider, CatalogCard } from './types';
 /** TCGdex: free, keyless, multilingual Pokémon TCG database (https://tcgdex.dev). */
 const API_ROOT = 'https://api.tcgdex.net/v2';
 type Lang = 'it' | 'en';
+/** Marks the English copy of a card that TCGdex also lists in Italian (same id in both languages). */
+const ENGLISH_SUFFIX = '@en';
+
+/** TCGdex card id of a printing ("sv03.5-001@en" → "sv03.5-001"). */
+export function pokemonCardId(externalId: string) {
+  return externalId.replace(ENGLISH_SUFFIX, '');
+}
 
 type CardBrief = { id: string; localId: string; name: string; image?: string };
 type SetBrief = { id: string; name: string; cardCount?: { official?: number; total?: number } };
@@ -38,8 +45,9 @@ function getSets(lang: Lang, signal?: AbortSignal) {
   });
 }
 
-async function searchByName(lang: Lang, name: string, signal?: AbortSignal) {
-  const params = new URLSearchParams({ name, 'pagination:itemsPerPage': '60' });
+/** TCGdex pages its results: ask for enough to cover popular Pokémon (Pikachu has 150+ printings). */
+async function searchByName(lang: Lang, name: string, signal?: AbortSignal, limit = 250) {
+  const params = new URLSearchParams({ name, 'pagination:itemsPerPage': String(limit) });
   return (await requestJson<CardBrief[]>(`/${lang}/cards?${params.toString()}`, signal)) ?? [];
 }
 
@@ -61,6 +69,7 @@ function toCatalogCard(
     setCode: setIdOf(card.id).toUpperCase(),
     collectorNumber: card.localId,
     collectorNumberLabel: set?.official ? `${card.localId}/${set.official}` : card.localId,
+    finishLabel: lang.toUpperCase(),
     imageUrl: card.image ? `${card.image}/high.webp` : undefined,
     thumbnailUrl: card.image ? `${card.image}/low.webp` : undefined,
   };
@@ -105,19 +114,36 @@ export const pokemonProvider: CardCatalogProvider = {
     });
   },
   getPrintings(card, signal) {
-    const lang: Lang = card.language === 'en' ? 'en' : 'it';
-    return cached(`tcgdex:prints:${lang}:${normalizeText(card.name)}`, async () => {
-      const [maps, matches] = await Promise.all([setMaps(signal), searchByName(lang, `eq:${card.name}`, signal)]);
-      const printings = matches
-        .map((match) => toCatalogCard(match, lang, lang === 'it' ? maps.it : maps.en))
+    // Italian and English printings together: some sets exist only in English on TCGdex.
+    const nameIt = card.nameIt ?? (card.language === 'it' ? card.name : undefined);
+    const nameEn = card.nameEn ?? (card.language === 'en' ? card.name : undefined);
+    return cached(`tcgdex:prints:v3:${normalizeText(nameIt)}:${normalizeText(nameEn)}`, async () => {
+      const [maps, italian, english] = await Promise.all([
+        setMaps(signal),
+        nameIt ? searchByName('it', `eq:${nameIt}`, signal, 500) : Promise.resolve([]),
+        nameEn ? searchByName('en', `eq:${nameEn}`, signal, 500) : Promise.resolve([]),
+      ]);
+      const byId = new Map<string, CatalogCard>();
+      for (const match of italian) byId.set(match.id, { ...toCatalogCard(match, 'it', maps.it), nameEn });
+      for (const match of english) {
+        const existing = byId.get(match.id);
+        const englishCard = { ...toCatalogCard(match, 'en', maps.en), nameIt };
+        if (existing) {
+          // Same card printed in both languages: offer the English copy as a second version.
+          existing.imageUrl ??= englishCard.imageUrl;
+          existing.thumbnailUrl ??= englishCard.thumbnailUrl;
+          byId.set(`${match.id}${ENGLISH_SUFFIX}`, { ...englishCard, externalId: `${match.id}${ENGLISH_SUFFIX}` });
+        } else byId.set(match.id, englishCard);
+      }
+      const printings = [...byId.values()]
         .sort((a, b) => (maps.order.get(b.setId ?? '') ?? -1) - (maps.order.get(a.setId ?? '') ?? -1));
       return printings.length ? printings : [card];
     });
   },
   async resolve(printing, signal) {
     const [italian, english] = await Promise.all([
-      requestJson<CardDetail>(`/it/cards/${encodeURIComponent(printing.externalId)}`, signal).catch(() => null),
-      requestJson<CardDetail>(`/en/cards/${encodeURIComponent(printing.externalId)}`, signal).catch(() => null),
+      requestJson<CardDetail>(`/it/cards/${encodeURIComponent(pokemonCardId(printing.externalId))}`, signal).catch(() => null),
+      requestJson<CardDetail>(`/en/cards/${encodeURIComponent(pokemonCardId(printing.externalId))}`, signal).catch(() => null),
     ]);
     const detail = (printing.language === 'en' ? english : italian) ?? italian ?? english;
     const typeLine = [detail?.category, detail?.stage ?? detail?.trainerType ?? detail?.energyType, detail?.types?.join('/')]
@@ -127,7 +153,8 @@ export const pokemonProvider: CardCatalogProvider = {
       ...printing,
       nameIt: italian?.name ?? printing.nameIt,
       nameEn: english?.name ?? printing.nameEn,
-      setName: detail?.set?.name ?? printing.setName,
+      // Set names in English, as for Magic and Yu-Gi-Oh!: they match CardTrader expansions.
+      setName: english?.set?.name ?? detail?.set?.name ?? printing.setName,
       rarity: detail?.rarity ?? printing.rarity,
       typeLine: typeLine || printing.typeLine,
     };

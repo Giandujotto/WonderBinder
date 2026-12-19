@@ -78,7 +78,11 @@ function gameMatches(gameId: string, gameName: unknown): boolean {
 }
 
 function blueprintMatches(blueprint: ApiRecord, card: BinderCard): boolean {
-  return normalize(blueprint.name) === normalize(card.name);
+  // Magic: CardTrader blueprints carry the Scryfall id, which is the exact printing.
+  if (card.source === 'scryfall' && card.externalId && blueprint.scryfall_id) return blueprint.scryfall_id === card.externalId;
+  // CardTrader names cards in English; the binder shows the Italian name when there is one.
+  const name = normalize(blueprint.name);
+  return [card.nameEn, card.name].some((candidate) => candidate && normalize(candidate) === name);
 }
 
 function productPrice(product: ApiRecord): number | null {
@@ -93,11 +97,93 @@ function productPrice(product: ApiRecord): number | null {
   return Number.isFinite(amount) ? amount : null;
 }
 
-export async function getCardTraderMinimumPrices(cards: BinderCard[]): Promise<Record<number, number | null>> {
+// --- Closest offer ---------------------------------------------------------------------------
+
+/** CardTrader's condition scale, best first, with the short labels shown in the app. */
+const CT_CONDITIONS = ['Mint', 'Near Mint', 'Slightly Played', 'Moderately Played', 'Played', 'Heavily Played', 'Poor'];
+const CT_SHORT = ['M', 'NM', 'SP', 'MP', 'PL', 'HP', 'PO'];
+/** The app's (Cardmarket-style) conditions mapped onto CardTrader's, step by step. */
+const APP_TO_CT: Record<string, number> = {
+  Mint: 0, 'Near Mint': 1, Excellent: 2, Good: 3, 'Light Played': 4, Played: 5, Poor: 6,
+};
+
+const LANGUAGE_CODES: Record<string, string> = {
+  english: 'en', italian: 'it', italiano: 'it', french: 'fr', german: 'de', spanish: 'es', portuguese: 'pt',
+  japanese: 'ja', jp: 'ja', korean: 'ko', chinese: 'zh', 'simplified chinese': 'zh', 'traditional chinese': 'zh', russian: 'ru',
+};
+const LANGUAGE_NAMES: Record<string, string> = {
+  en: 'inglese', it: 'italiano', fr: 'francese', de: 'tedesco', es: 'spagnolo', pt: 'portoghese', ja: 'giapponese', ko: 'coreano', zh: 'cinese', ru: 'russo',
+};
+
+function languageCode(value: unknown): string | null {
+  const text = String(value ?? '').trim().toLowerCase();
+  if (!text) return null;
+  return LANGUAGE_CODES[text] ?? (text.length === 2 ? text : null);
+}
+
+/** Reads language, condition and foil from a product, whatever the game's property names are. */
+function productTraits(product: ApiRecord) {
+  const properties = (product.properties_hash ?? product.properties ?? {}) as ApiRecord;
+  let language: string | null = null;
+  let foil = false;
+  for (const [key, value] of Object.entries(properties)) {
+    if (/language$/.test(key)) language = languageCode(value) ?? language;
+    if (/(foil|reverse|holo)$/.test(key) && (value === true || value === 'true')) foil = true;
+  }
+  const condition = CT_CONDITIONS.indexOf(String(properties.condition ?? ''));
+  return { language, foil, condition: condition >= 0 ? condition : null };
+}
+
+/** Lexicographic comparison: the first differing criterion decides. */
+function isCloser(candidate: number[], current: number[]) {
+  const index = candidate.findIndex((value, position) => value !== current[position]);
+  return index >= 0 && candidate[index] < current[index];
+}
+
+export type PriceMatch = {
+  /** Lowest price among the closest offers. */
+  price: number;
+  /** True when language, condition and finish all match the owned copy. */
+  exact: boolean;
+  /** What differs from the owned copy, e.g. ["inglese", "SP", "non foil"]. */
+  differences: string[];
+};
+
+/**
+ * Picks the offer closest to the owned copy: same language first, then the nearest condition, then
+ * the same finish; English before other languages. Among equally close offers, the cheapest.
+ */
+function closestOffer(card: BinderCard, products: ApiRecord[]): PriceMatch | null {
+  const wantedLanguage = card.language ?? (card.game === 'onepiece' ? 'en' : null);
+  const wantedCondition = APP_TO_CT[card.condition] ?? 1;
+  const careAboutFoil = card.game !== 'yugioh';
+  let best: { key: number[]; match: PriceMatch } | null = null;
+  for (const product of products) {
+    if (product.graded === true) continue;
+    const price = productPrice(product);
+    if (price === null || price < 0) continue;
+    const traits = productTraits(product);
+    const languageRank = !wantedLanguage || !traits.language || traits.language === wantedLanguage ? 0 : traits.language === 'en' ? 1 : 2;
+    const conditionGap = traits.condition === null ? 1 : Math.abs(traits.condition - wantedCondition);
+    const foilGap = careAboutFoil && traits.foil !== card.foil ? 1 : 0;
+    const key = [languageRank, conditionGap, foilGap, price];
+    const differences = [
+      languageRank && traits.language ? LANGUAGE_NAMES[traits.language] ?? traits.language.toUpperCase() : null,
+      conditionGap && traits.condition !== null ? CT_SHORT[traits.condition] : null,
+      foilGap ? (traits.foil ? 'foil' : 'non foil') : null,
+    ].filter((value): value is string => Boolean(value));
+    if (!best || isCloser(key, best.key)) {
+      best = { key, match: { price, exact: differences.length === 0, differences } };
+    }
+  }
+  return best?.match ?? null;
+}
+
+export async function getCardTraderPrices(cards: BinderCard[]): Promise<Record<number, PriceMatch | null>> {
+  const result: Record<number, PriceMatch | null> = Object.fromEntries(cards.map((card) => [card.id, null]));
   const token = await getCardTraderToken();
-  if (!token) return Object.fromEntries(cards.map((card) => [card.id, null]));
+  if (!token) return result;
   const headers = { Authorization: `Bearer ${token}` };
-  const result: Record<number, number | null> = Object.fromEntries(cards.map((card) => [card.id, null]));
   const catalog = await getCatalog(token);
   const groups = new Map<number, BinderCard[]>();
 
@@ -131,30 +217,24 @@ export async function getCardTraderMinimumPrices(cards: BinderCard[]): Promise<R
         ? productsPayload as ApiRecord
         : {};
       const allProducts = responseItems(productsPayload);
+      const productsOf = (blueprintId: string) => {
+        const listed = productMap[blueprintId];
+        return Array.isArray(listed) ? listed as ApiRecord[] : allProducts.filter((product) => String(product.blueprint_id) === blueprintId);
+      };
 
       for (const card of expansionCards) {
-        const matchingBlueprints = blueprints.filter((blueprint) => blueprintMatches(blueprint, card));
-        const matchingBlueprintIds = new Set(matchingBlueprints.map((blueprint) => String(blueprint.id)));
-        const numberedProductIds = new Set(allProducts.flatMap((product) => {
-          const properties = (product.properties_hash ?? product.properties) as ApiRecord | undefined;
-          const productNumber = normalize(properties?.collector_number ?? properties?.collectorNumber);
-          return card.collectorNumber && productNumber === normalize(card.collectorNumber) && product.blueprint_id != null
-            ? [String(product.blueprint_id)]
-            : [];
-        }));
-        const blueprintIds = numberedProductIds.size
-          ? new Set([...matchingBlueprintIds].filter((id) => numberedProductIds.has(id)).concat(
-              matchingBlueprintIds.size ? [] : [...numberedProductIds],
-            ))
-          : matchingBlueprintIds;
-        const products = [...blueprintIds].flatMap((blueprintId) => {
-          const blueprintProducts = productMap[blueprintId];
-          if (Array.isArray(blueprintProducts)) return blueprintProducts as ApiRecord[];
-          return allProducts.filter((product) => String(product.blueprint_id) === blueprintId);
-        });
-        if (!blueprintIds.size) continue;
-        const prices = products.map(productPrice).filter((price): price is number => price !== null && price >= 0);
-        result[card.id] = prices.length ? Math.min(...prices) : null;
+        let blueprintIds = blueprints.filter((blueprint) => blueprintMatches(blueprint, card)).map((blueprint) => String(blueprint.id));
+        // Same name in several versions (alternate art, promos): narrow down by collector number.
+        if (blueprintIds.length > 1 && card.collectorNumber) {
+          const wanted = normalize(card.collectorNumber.split('/')[0]).replace(/^0+/, '');
+          const numbered = blueprintIds.filter((id) => productsOf(id).some((product) => {
+            const properties = (product.properties_hash ?? product.properties ?? {}) as ApiRecord;
+            const number = normalize(properties.collector_number ?? properties.collectorNumber).replace(/^0+/, '');
+            return number && number === wanted;
+          }));
+          if (numbered.length) blueprintIds = numbered;
+        }
+        result[card.id] = closestOffer(card, blueprintIds.flatMap(productsOf));
       }
     } catch {
       // One unavailable expansion should not discard prices from the others.

@@ -1,5 +1,6 @@
 import type { SQLiteDatabase } from 'expo-sqlite';
 import { normalizeText } from './cache';
+import type { CatalogCard } from './types';
 import { YGO_INDEX_MAX_AGE, YGO_INDEX_URL } from './config';
 
 /** Compact index format produced by scripts/build-yugioh-index.mjs. */
@@ -14,25 +15,33 @@ type IndexFile = {
 export type YugiohIndexCard = { id: string; nameEn: string; nameIt: string | null; typeLine: string | null };
 export type YugiohIndexPrint = { setNumber: string; setName: string; rarity: string; language: 'it' | 'en'; released: string };
 
-export async function initializeYugiohIndexTables(db: SQLiteDatabase) {
-  await db.execAsync(`
-    CREATE TABLE IF NOT EXISTS ygo_cards (
+const CARDS_TABLE = (name: string) => `
+    CREATE TABLE IF NOT EXISTS ${name} (
       id TEXT PRIMARY KEY NOT NULL,
       name_en TEXT NOT NULL,
       name_it TEXT,
       type_line TEXT,
       search TEXT NOT NULL
-    );
-    CREATE TABLE IF NOT EXISTS ygo_prints (
+    );`;
+const PRINTS_TABLE = (name: string) => `
+    CREATE TABLE IF NOT EXISTS ${name} (
       card_id TEXT NOT NULL,
       set_number TEXT NOT NULL,
       set_name TEXT NOT NULL,
       rarity TEXT,
       language TEXT NOT NULL,
       released TEXT
-    );
+    );`;
+
+export async function initializeYugiohIndexTables(db: SQLiteDatabase) {
+  await db.execAsync(`
+    ${CARDS_TABLE('ygo_cards')}
+    ${PRINTS_TABLE('ygo_prints')}
     CREATE INDEX IF NOT EXISTS ygo_prints_card ON ygo_prints(card_id);
+    CREATE INDEX IF NOT EXISTS ygo_prints_number ON ygo_prints(set_number);
     CREATE TABLE IF NOT EXISTS ygo_meta (key TEXT PRIMARY KEY NOT NULL, value TEXT);
+    DROP TABLE IF EXISTS ygo_cards_next;
+    DROP TABLE IF EXISTS ygo_prints_next;
   `);
 }
 
@@ -42,7 +51,8 @@ async function readMeta(db: SQLiteDatabase, key: string) {
 }
 
 async function insertChunks(db: SQLiteDatabase, table: string, columns: string[], rows: (string | null)[][]) {
-  const perStatement = Math.floor(900 / columns.length);
+  // Large multi-row statements: few commits even without an enclosing transaction.
+  const perStatement = Math.floor(6000 / columns.length);
   const placeholder = `(${columns.map(() => '?').join(', ')})`;
   for (let start = 0; start < rows.length; start += perStatement) {
     const chunk = rows.slice(start, start + perStatement);
@@ -69,13 +79,31 @@ async function downloadIndex(db: SQLiteDatabase) {
     index.sets[set]?.[1] || null,
   ]));
 
-  await db.withTransactionAsync(async () => {
-    await db.execAsync('DELETE FROM ygo_cards; DELETE FROM ygo_prints;');
-    await insertChunks(db, 'ygo_cards', ['id', 'name_en', 'name_it', 'type_line', 'search'], cards);
-    await insertChunks(db, 'ygo_prints', ['card_id', 'set_number', 'set_name', 'rarity', 'language', 'released'], prints);
-    await db.runAsync('INSERT OR REPLACE INTO ygo_meta (key, value) VALUES (?, ?)', 'downloadedAt', String(Date.now()));
-    await db.runAsync('INSERT OR REPLACE INTO ygo_meta (key, value) VALUES (?, ?)', 'generatedAt', index.generatedAt);
-  });
+  // The new index is written to staging tables outside any transaction, then swapped in with one
+  // short atomic statement batch. A long transaction on the shared connection would hide the index
+  // from searches meanwhile, and its rollback on failure would also undo cards saved by the user.
+  await db.execAsync(`DROP TABLE IF EXISTS ygo_cards_next; DROP TABLE IF EXISTS ygo_prints_next;
+    ${CARDS_TABLE('ygo_cards_next')} ${PRINTS_TABLE('ygo_prints_next')}`);
+  try {
+    await insertChunks(db, 'ygo_cards_next', ['id', 'name_en', 'name_it', 'type_line', 'search'], cards);
+    await insertChunks(db, 'ygo_prints_next', ['card_id', 'set_number', 'set_name', 'rarity', 'language', 'released'], prints);
+    await db.execAsync(`
+      BEGIN;
+      DROP TABLE ygo_cards;
+      DROP TABLE ygo_prints;
+      ALTER TABLE ygo_cards_next RENAME TO ygo_cards;
+      ALTER TABLE ygo_prints_next RENAME TO ygo_prints;
+      CREATE INDEX IF NOT EXISTS ygo_prints_card ON ygo_prints(card_id);
+      CREATE INDEX IF NOT EXISTS ygo_prints_number ON ygo_prints(set_number);
+      INSERT OR REPLACE INTO ygo_meta (key, value) VALUES ('downloadedAt', '${Date.now()}');
+      INSERT OR REPLACE INTO ygo_meta (key, value) VALUES ('generatedAt', '${String(index.generatedAt).replace(/'/g, '')}');
+      COMMIT;
+    `);
+  } catch (error) {
+    await db.execAsync('ROLLBACK').catch(() => undefined);
+    await db.execAsync('DROP TABLE IF EXISTS ygo_cards_next; DROP TABLE IF EXISTS ygo_prints_next;').catch(() => undefined);
+    throw error;
+  }
 }
 
 let refreshPromise: Promise<void> | null = null;
@@ -149,4 +177,40 @@ export async function getYugiohIndexStatus(db: SQLiteDatabase): Promise<{ cards:
 /** Forces a fresh download (from the settings screen). */
 export function refreshYugiohIndex(db: SQLiteDatabase) {
   return refresh(db);
+}
+
+/**
+ * Finds the printing behind a set number read by the scanner ("MAMS" + "IT" + "040"). The language
+ * letters are often misread or missing (old sets), so any language with that prefix and number counts,
+ * preferring the one read.
+ */
+export async function findYugiohPrintBySetNumber(db: SQLiteDatabase, prefix: string, language: string, number: string): Promise<CatalogCard | null> {
+  const row = await db.getFirstAsync<{ id: string; name_en: string; name_it: string | null; type_line: string | null; set_number: string; set_name: string; rarity: string | null; language: string; released: string | null }>(
+    `SELECT c.id, c.name_en, c.name_it, c.type_line, p.set_number, p.set_name, p.rarity, p.language, p.released
+     FROM ygo_prints p JOIN ygo_cards c ON c.id = p.card_id
+     WHERE p.set_number = ? OR (p.set_number LIKE ? AND length(p.set_number) <= ?)
+     ORDER BY p.set_number = ? DESC, p.language = 'it' DESC
+     LIMIT 1`,
+    `${prefix}-${language}${number}`,
+    `${prefix}-%${number}`,
+    prefix.length + number.length + 3,
+    `${prefix}-${language}${number}`,
+  );
+  if (!row) return null;
+  const images = /^\d+$/.test(row.id)
+    ? { imageUrl: `https://images.ygoprodeck.com/images/cards/${row.id}.jpg`, thumbnailUrl: `https://images.ygoprodeck.com/images/cards_small/${row.id}.jpg` }
+    : {};
+  return {
+    game: 'yugioh',
+    externalId: `${row.id}:${row.set_number}:${row.rarity ?? ''}`,
+    name: row.language === 'it' ? row.name_it ?? row.name_en : row.name_en,
+    nameEn: row.name_en,
+    nameIt: row.name_it ?? undefined,
+    language: row.language === 'it' ? 'it' : 'en',
+    typeLine: row.type_line ?? undefined,
+    setName: row.set_name,
+    collectorNumber: row.set_number,
+    rarity: row.rarity ?? undefined,
+    ...images,
+  };
 }

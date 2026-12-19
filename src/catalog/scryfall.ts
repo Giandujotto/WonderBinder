@@ -89,6 +89,25 @@ function mapCard(card: ScryfallCard): CatalogCard {
   };
 }
 
+/**
+ * One exact printing from the code printed at the bottom of modern cards ("DMU • IT", "0123").
+ * Tries the printed language first, then any language of that set and number.
+ */
+export async function scryfallPrinting(setCode: string, number: string, lang?: string): Promise<CatalogCard | null> {
+  const base = `${API_ROOT}/cards/${encodeURIComponent(setCode.toLowerCase())}/${encodeURIComponent(number)}`;
+  for (const url of lang ? [`${base}/${lang.toLowerCase()}`, base] : [base]) {
+    const card = (await requestJson(url).catch(() => null)) as ScryfallCard | null;
+    if (card?.id) return mapCard(card);
+  }
+  return null;
+}
+
+/** Scryfall's typo-tolerant lookup of an English card name. */
+export async function scryfallFuzzyName(name: string): Promise<CatalogCard | null> {
+  const card = (await requestJson(`${API_ROOT}/cards/named?${new URLSearchParams({ fuzzy: name }).toString()}`).catch(() => null)) as ScryfallCard | null;
+  return card?.id ? mapCard(card) : null;
+}
+
 /** Magic via Scryfall: searches Italian and English names together and merges them per card. */
 export const scryfallProvider: CardCatalogProvider = {
   game: 'magic',

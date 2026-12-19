@@ -4,7 +4,7 @@ import { useSQLiteContext } from 'expo-sqlite';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { Alert, FlatList, Pressable, ScrollView, StyleSheet, Text, TextInput, useWindowDimensions, View } from 'react-native';
 import { BinderCard, getGame, listCards, removeCard, type Game } from '../db/cards';
-import { getCardTraderMinimumPrices, getCardTraderToken } from '../catalog/cardtrader';
+import { getCardTraderPrices, getCardTraderToken, type PriceMatch } from '../catalog/cardtrader';
 import { normalizeText } from '../catalog/cache';
 import { CardArt, Chip, IconButton, ScreenHeader } from '../components/ui';
 import { colors, radius, type } from '../theme';
@@ -29,7 +29,7 @@ export default function BinderScreen() {
   const [expansion, setExpansion] = useState('all');
   const [color, setColor] = useState('all');
   const [cardType, setCardType] = useState('all');
-  const [prices, setPrices] = useState<Record<number, number | null> | null>(null);
+  const [prices, setPrices] = useState<Record<number, PriceMatch | null> | null>(null);
 
   const contentWidth = Math.min(width, 720) - 40;
   const columns = contentWidth >= 560 ? 5 : contentWidth >= 380 ? 4 : 3;
@@ -64,7 +64,7 @@ export default function BinderScreen() {
   }, [cards, query, rarity, expansion, color, cardType]);
 
   // Prices only when a CardTrader token is configured, and only when the set of cards changes.
-  const priceKey = cards.map((card) => `${card.id}:${card.setName}:${card.collectorNumber}`).join('|');
+  const priceKey = cards.map((card) => `${card.id}:${card.setName}:${card.collectorNumber}:${card.language}:${card.condition}:${card.foil}`).join('|');
   useEffect(() => {
     let active = true;
     void (async () => {
@@ -72,7 +72,7 @@ export default function BinderScreen() {
         if (active) setPrices(null);
         return;
       }
-      const found = await getCardTraderMinimumPrices(cards).catch(() => null);
+      const found = await getCardTraderPrices(cards).catch(() => null);
       if (active) setPrices(found);
     })();
     return () => { active = false; };
@@ -80,7 +80,9 @@ export default function BinderScreen() {
   }, [priceKey]);
 
   const totalCopies = cards.reduce((sum, card) => sum + card.quantity, 0);
-  const totalValue = prices ? cards.reduce((sum, card) => sum + (prices[card.id] ?? 0) * card.quantity, 0) : null;
+  const totalValue = prices ? cards.reduce((sum, card) => sum + (prices[card.id]?.price ?? 0) * card.quantity, 0) : null;
+
+  const approximatePrices = prices ? cards.some((card) => prices[card.id] && !prices[card.id]?.exact) : false;
 
   const resetFilters = () => { setRarity('all'); setExpansion('all'); setColor('all'); setCardType('all'); };
 
@@ -112,7 +114,7 @@ export default function BinderScreen() {
         {totalValue !== null && (
           <View style={styles.summaryStat}>
             <Text style={styles.summaryValue}>€{totalValue.toFixed(0)}</Text>
-            <Text style={type.caption}>da CardTrader</Text>
+            <Text style={type.caption}>{approximatePrices ? 'CardTrader · ≈ in parte' : 'da CardTrader'}</Text>
           </View>
         )}
         <Pressable
@@ -203,12 +205,14 @@ function FilterRow({ label, value, onChange, options, color }: { label: string; 
   );
 }
 
-function priceText(price: number | null | undefined) {
-  if (price === undefined) return null;
-  return price === null ? '€ —' : `€ ${price.toFixed(2)}`;
+/** "€ 1.20" for an exact match, "≈ € 1.20" when the closest offer differs from the owned copy. */
+function priceText(match: PriceMatch | null | undefined) {
+  if (match === undefined) return null;
+  if (match === null) return '€ —';
+  return `${match.exact ? '' : '≈ '}€ ${match.price.toFixed(2)}`;
 }
 
-function GridCard({ card, game, width, price, onPress, onLongPress }: { card: BinderCard; game: Game; width: number; price: number | null | undefined; onPress: () => void; onLongPress: () => void }) {
+function GridCard({ card, game, width, price, onPress, onLongPress }: { card: BinderCard; game: Game; width: number; price: PriceMatch | null | undefined; onPress: () => void; onLongPress: () => void }) {
   const priceLabel = priceText(price);
   return (
     <Pressable onPress={onPress} onLongPress={onLongPress} delayLongPress={450} style={({ pressed }) => [styles.gridCard, { width }, pressed && styles.pressed]} accessibilityLabel={`${card.name}, ${card.quantity} copie`}>
@@ -222,7 +226,7 @@ function GridCard({ card, game, width, price, onPress, onLongPress }: { card: Bi
   );
 }
 
-function ListCard({ card, game, price, onPress, onLongPress }: { card: BinderCard; game: Game; price: number | null | undefined; onPress: () => void; onLongPress: () => void }) {
+function ListCard({ card, game, price, onPress, onLongPress }: { card: BinderCard; game: Game; price: PriceMatch | null | undefined; onPress: () => void; onLongPress: () => void }) {
   const priceLabel = priceText(price);
   const altName = card.nameEn && card.nameEn !== card.name ? card.nameEn : null;
   return (
@@ -234,11 +238,12 @@ function ListCard({ card, game, price, onPress, onLongPress }: { card: BinderCar
         <Text style={styles.listMeta} numberOfLines={1}>
           {[card.setName ?? 'Set non indicato', card.collectorNumber, card.language?.toUpperCase()].filter(Boolean).join(' · ')}
         </Text>
-        <Text style={styles.listMeta} numberOfLines={1}>{[card.rarity, card.condition].filter(Boolean).join(' · ')}</Text>
+        <Text style={styles.listMeta} numberOfLines={1}>{[card.rarity, card.condition, card.foil ? 'Foil' : null].filter(Boolean).join(' · ')}</Text>
       </View>
       <View style={styles.listSide}>
         <Text style={[styles.listQty, { color: game.color }]}>×{card.quantity}</Text>
         {priceLabel ? <Text style={styles.listPrice}>{priceLabel}</Text> : null}
+        {price && !price.exact ? <Text style={styles.listPriceNote} numberOfLines={2}>{price.differences.join(' · ')}</Text> : null}
       </View>
     </Pressable>
   );
@@ -289,6 +294,7 @@ const styles = StyleSheet.create({
   listMeta: { color: colors.muted, fontSize: 12 },
   listSide: { alignItems: 'flex-end', gap: 4 },
   listQty: { fontSize: 16, fontWeight: '900' },
+  listPriceNote: { color: colors.muted, fontSize: 11, textAlign: 'right', maxWidth: 96, marginTop: 2 },
   listPrice: { color: colors.textSecondary, fontSize: 12, fontWeight: '700' },
   empty: { alignItems: 'center', gap: 12, paddingTop: 24, paddingHorizontal: 12 },
   emptyArt: { transform: [{ rotate: '-5deg' }], marginBottom: 8 },

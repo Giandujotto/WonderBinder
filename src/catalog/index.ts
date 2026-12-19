@@ -2,7 +2,7 @@ import { useMemo } from 'react';
 import { useSQLiteContext } from 'expo-sqlite';
 import type { GameId } from '../db/cards';
 import { onepieceProvider } from './onepiece';
-import { pokemonProvider } from './pokemon';
+import { pokemonCardId, pokemonProvider } from './pokemon';
 import { scryfallProvider } from './scryfall';
 import type { CardCatalogProvider } from './types';
 import { createYugiohProvider, yugiohPasscode } from './yugioh';
@@ -20,5 +20,7 @@ export function useCatalogProviders(): Record<GameId, CardCatalogProvider> {
 
 /** Catalog id to store for a chosen printing. */
 export function storedExternalId(game: GameId, externalId: string) {
-  return game === 'yugioh' ? yugiohPasscode(externalId) : externalId;
+  if (game === 'yugioh') return yugiohPasscode(externalId);
+  if (game === 'pokemon') return pokemonCardId(externalId);
+  return externalId;
 }

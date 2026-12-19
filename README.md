@@ -9,7 +9,7 @@ npm install
 npx expo start
 ```
 
-Apri il progetto con Expo Go su un dispositivo Android oppure avvia un emulatore dal terminale Expo. La fotocamera e SQLite sono moduli Expo inclusi nell'ambiente supportato; per funzionalità native personalizzate usa un development build.
+Lo scanner usa Google ML Kit (`@infinitered/react-native-mlkit-text-recognition`), che non è incluso in Expo Go: per provarlo serve una build installata (`preview`, APK autonomo) o una development build (`npx eas-cli@latest build -p android --profile development`, poi `npx expo start`). Nel browser e in Expo Go il resto dell'app funziona, lo scanner no.
 
 ## Build Android con Expo Application Services
 
@@ -31,8 +31,9 @@ La prima esecuzione può chiedere di configurare/collegare il progetto EAS e le 
 
 - Collezione locale su SQLite: nome italiano e inglese, set, numero, rarità, lingua della copia, quantità e condizione (M → PO).
 - Home con un raccoglitore per gioco (Magic, Yu-Gi-Oh!, One Piece, Pokémon): ogni riquadro mostra le ultime carte aggiunte.
-- Raccoglitore con ricerca (anche per nome inglese o numero), filtri per rarità, set, tipo e, per Magic, colore; vista griglia o elenco. Tocca per modificare, tieni premuto per rimuovere (la foto salvata viene cancellata).
-- Aggiunta carta: cerca per nome in italiano o inglese, poi scegli set e versione; in alternativa inserimento manuale. La foto scattata dal modulo torna al modulo senza perdere i dati.
+- Raccoglitore con ricerca (anche per nome inglese o numero), filtri per rarità, set, tipo e, per Magic, colore; vista griglia o elenco. Tocca per modificare, tieni premuto per rimuovere (l'immagine salvata viene cancellata).
+- Aggiunta carta: cerca per nome in italiano o inglese, poi scegli set e versione; in alternativa inserimento manuale.
+- Scanner (pulsante ◎): fotografa la carta e la riconosce dal testo stampato, sul telefono e offline. Yu-Gi-Oh! dal codice del set (es. MAMS-IT040), Magic da set e numero in basso a sinistra (es. DMU • IT, 0123) o dal nome, One Piece dal codice (es. OP01-024); per Pokémon legge solo il nome e mostra i risultati. La foto non viene salvata: nel raccoglitore va l'immagine del catalogo.
 
 ## Cataloghi (gratuiti, senza chiavi)
 
@@ -56,7 +57,7 @@ YGOPRODeck non ha i nomi italiani delle carte recenti, quindi l'app usa un indic
 
 ### Prezzi (facoltativi)
 
-Con un token personale CardTrader (Impostazioni ⚙ nella home) i raccoglitori mostrano il prezzo minimo in vendita. Il token resta cifrato sul dispositivo. Non si fa scraping di marketplace.
+Con un token personale CardTrader (Impostazioni ⚙ nella home) i raccoglitori mostrano il prezzo dell’offerta più simile alla tua copia: stessa lingua, poi condizione più vicina, poi stessa finitura (foil/normale); se non ce ne sono, inglese e poi altre lingue. Fra offerte ugualmente simili vale la più economica; le copie gradate sono escluse. Quando l’offerta differisce, il prezzo è marcato con ≈ e la vista elenco dice cosa cambia (es. “inglese · SP”). Per Magic la stampa è riconosciuta esattamente tramite l’id Scryfall. Il token resta cifrato sul dispositivo. Non si fa scraping di marketplace.
 
 ## Verifiche
 

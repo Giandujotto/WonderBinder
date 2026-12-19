@@ -47,6 +47,8 @@ export type BinderCard = {
   typeLine: string | null;
   quantity: number;
   condition: string;
+  /** Foil (or holo/reverse) copy. Yu-Gi-Oh! ignores it: the rarity already says it. */
+  foil: boolean;
   purchasePrice: number | null;
   marketValue: number | null;
   imageUri: string | null;
@@ -71,6 +73,7 @@ type CardRow = {
   type_line: string | null;
   quantity: number;
   condition: string;
+  foil: number | null;
   purchase_price: number | null;
   market_value: number | null;
   image_uri: string | null;
@@ -104,6 +107,7 @@ function mapCard(row: CardRow): BinderCard {
     typeLine: row.type_line,
     quantity: row.quantity,
     condition: row.condition,
+    foil: Boolean(row.foil),
     purchasePrice: row.purchase_price,
     marketValue: row.market_value,
     imageUri: row.image_uri,
@@ -143,6 +147,7 @@ export async function initializeDatabase(db: SQLiteDatabase) {
     ['external_id', 'TEXT'],
     ['source', 'TEXT'],
     ['language', 'TEXT'],
+    ['foil', 'INTEGER NOT NULL DEFAULT 0'],
   ]) {
     if (!existingColumns.has(name)) await db.execAsync(`ALTER TABLE cards ADD COLUMN ${name} ${definition}`);
   }
@@ -175,6 +180,7 @@ function cardParams(card: NewCard) {
     card.typeLine,
     card.quantity,
     card.condition,
+    card.foil ? 1 : 0,
     card.purchasePrice,
     card.marketValue,
     card.imageUri,
@@ -185,8 +191,8 @@ export async function addCard(db: SQLiteDatabase, card: NewCard): Promise<void> 
   await db.runAsync(
     `INSERT INTO cards (
       game, name, name_en, name_it, external_id, source, language, set_name, collector_number, rarity,
-      color_identity, type_line, quantity, condition, purchase_price, market_value, image_uri
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      color_identity, type_line, quantity, condition, foil, purchase_price, market_value, image_uri
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     ...cardParams(card),
   );
 }
@@ -197,7 +203,7 @@ export async function updateCard(db: SQLiteDatabase, card: BinderCard): Promise<
     `UPDATE cards SET
       game = ?, name = ?, name_en = ?, name_it = ?, external_id = ?, source = ?, language = ?, set_name = ?,
       collector_number = ?, rarity = ?, color_identity = ?, type_line = ?, quantity = ?, condition = ?,
-      purchase_price = ?, market_value = ?, image_uri = ?
+      foil = ?, purchase_price = ?, market_value = ?, image_uri = ?
     WHERE id = ?`,
     ...cardParams(card),
     card.id,

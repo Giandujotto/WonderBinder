@@ -1,10 +1,22 @@
 import { useRef, useState } from 'react';
 import { CameraView, useCameraPermissions } from 'expo-camera';
 import { router, useLocalSearchParams } from 'expo-router';
+import { useSQLiteContext } from 'expo-sqlite';
+import { File } from 'expo-file-system';
 import { SafeAreaView } from 'react-native-safe-area-context';
-import { Alert, Pressable, StyleSheet, Text, View } from 'react-native';
-import { setPendingPhoto } from '../src/photoHandoff';
+import { ActivityIndicator, Alert, Platform, Pressable, StyleSheet, Text, View } from 'react-native';
+import { getGame } from '../src/db/cards';
+import { readCardText } from '../src/scanner/ocr';
+import { identifyCard } from '../src/scanner/identify';
+import { setPendingScan } from '../src/scanHandoff';
 import { colors } from '../src/theme';
+
+const SCAN_HINTS = {
+  magic: { title: 'Nome e codice in basso a sinistra', text: 'Inquadra tutta la carta con buona luce: leggo il nome e la riga “DMU • IT” con il numero.' },
+  yugioh: { title: 'Codice sotto l’illustrazione', text: 'Inquadra tutta la carta con buona luce: leggo il codice del set, es. MAMS-IT040.' },
+  onepiece: { title: 'Codice in basso a destra', text: 'Inquadra tutta la carta con buona luce: leggo il codice, es. OP01-024.' },
+  pokemon: { title: 'Nome in alto', text: 'Per Pokémon leggo il nome e ti mostro i risultati: scegli tu la stampa.' },
+} as const;
 
 export default function CameraScreen() {
   const params = useLocalSearchParams<{ game?: string; returnTo?: string }>();
@@ -13,22 +25,30 @@ export default function CameraScreen() {
   const [cameraReady, setCameraReady] = useState(false);
   const [capturing, setCapturing] = useState(false);
 
+  const db = useSQLiteContext();
+  const game = getGame(params.game);
+
   const capture = async () => {
     if (!cameraRef.current || !cameraReady || capturing) return;
     setCapturing(true);
     try {
-      const picture = await cameraRef.current.takePictureAsync({ quality: 0.88 });
+      const picture = await cameraRef.current.takePictureAsync({ quality: 0.9 });
       if (!picture?.uri) return;
-      if (params.returnTo === 'add-card') {
-        // Opened from the form: hand the photo back without losing what was typed.
-        setPendingPhoto(picture.uri);
-        router.back();
-      } else {
-        router.replace({ pathname: '/add-card', params: { photoUri: picture.uri, game: params.game } });
+      // The photo is only read, never kept: the binder uses the catalog image.
+      const lines = await readCardText(picture.uri);
+      if (Platform.OS !== 'web') {
+        try { new File(picture.uri).delete(); } catch { /* temporary file, the OS clears it anyway */ }
       }
+      if (!lines) {
+        Alert.alert('Riconoscimento non disponibile', 'Il riconoscimento delle carte funziona nell’app installata (development build), non in Expo Go o nel browser. Cerca la carta per nome.');
+        return;
+      }
+      setPendingScan(await identifyCard(db, game.id, lines));
+      if (params.returnTo === 'add-card') router.back();
+      else router.replace({ pathname: '/add-card', params: { game: game.id } });
     } catch (error) {
-      console.error('Unable to capture card photo', error);
-      Alert.alert('Foto non acquisita', 'Controlla la fotocamera e riprova.');
+      console.error('Unable to scan card', error);
+      Alert.alert('Scansione non riuscita', 'Controlla la fotocamera e riprova, oppure cerca la carta per nome.');
     } finally {
       setCapturing(false);
     }
@@ -45,7 +65,7 @@ export default function CameraScreen() {
         <View style={styles.permissionContent}>
           <Text style={styles.permissionIcon}>⌾</Text>
           <Text style={styles.permissionTitle}>Una foto alla volta.</Text>
-          <Text style={styles.permissionDescription}>Consenti a WonderBinder di accedere alla fotocamera per conservare le immagini delle tue carte sul dispositivo.</Text>
+          <Text style={styles.permissionDescription}>Consenti a WonderBinder di accedere alla fotocamera per riconoscere le carte dalla scritta stampata. Le foto non vengono salvate.</Text>
           <Pressable onPress={requestPermission} style={styles.permissionButton}><Text style={styles.permissionButtonText}>Consenti fotocamera</Text></Pressable>
         </View>
       </SafeAreaView>
@@ -59,7 +79,7 @@ export default function CameraScreen() {
         <View style={styles.header}>
           <Pressable onPress={() => router.back()} style={styles.closeButton}><Text style={styles.closeText}>×</Text></Pressable>
           <View style={styles.headerText}>
-            <Text style={styles.headerEyebrow}>ACQUISIZIONE</Text>
+            <Text style={styles.headerEyebrow}>SCANNER · {game.label.toUpperCase()}</Text>
             <Text style={styles.headerTitle}>Inquadra la carta</Text>
           </View>
           <View style={styles.headerSpacer} />
@@ -75,13 +95,13 @@ export default function CameraScreen() {
           <Text style={styles.frameLabel}>ALLINEA QUI IL FRONTE DELLA CARTA</Text>
         </View>
         <View style={styles.bottomPanel}>
-          <Text style={styles.hintTitle}>Scatto guidato</Text>
-          <Text style={styles.hintText}>Usa una superficie uniforme e una buona luce. La foto verrà salvata insieme alla carta.</Text>
-          <Pressable onPress={capture} disabled={!cameraReady || capturing} style={[styles.captureButton, (!cameraReady || capturing) && styles.captureDisabled]} accessibilityLabel="Scatta una foto">
-            <View style={styles.captureInner} />
+          <Text style={styles.hintTitle}>{SCAN_HINTS[game.id].title}</Text>
+          <Text style={styles.hintText}>{SCAN_HINTS[game.id].text}</Text>
+          <Pressable onPress={capture} disabled={!cameraReady || capturing} style={[styles.captureButton, (!cameraReady || capturing) && styles.captureDisabled]} accessibilityLabel="Scansiona la carta">
+            {capturing ? <ActivityIndicator color={colors.background} /> : <View style={styles.captureInner} />}
           </Pressable>
-          <Text style={styles.captureLabel}>{capturing ? 'ACQUISIZIONE…' : 'SCATTA FOTO'}</Text>
-          <Text style={styles.recognitionNote}>Dopo lo scatto cerca la carta per nome: la foto resta collegata.</Text>
+          <Text style={styles.captureLabel}>{capturing ? 'RICONOSCO LA CARTA…' : 'SCANSIONA'}</Text>
+          <Text style={styles.recognitionNote}>La foto serve solo a riconoscere la carta e non viene salvata.</Text>
         </View>
       </SafeAreaView>
     </View>
