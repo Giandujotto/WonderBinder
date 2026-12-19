@@ -1,4 +1,4 @@
-import { useCallback, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useWindowDimensions } from 'react-native';
 import { router, useFocusEffect, useLocalSearchParams } from 'expo-router';
 import { useSQLiteContext } from 'expo-sqlite';
@@ -15,6 +15,7 @@ import {
   View,
 } from 'react-native';
 import { BinderCard, GAMES, listCards, removeCard } from '../db/cards';
+import { getCardTraderMinimumPrices } from '../catalog/cardtrader';
 
 const COLORS = {
   background: '#22242A',
@@ -39,6 +40,8 @@ export default function BinderScreen() {
   const [selectedExpansion, setSelectedExpansion] = useState('all');
   const [selectedColor, setSelectedColor] = useState('all');
   const [selectedType, setSelectedType] = useState('all');
+  const [editMode, setEditMode] = useState(false);
+  const [marketPrices, setMarketPrices] = useState<Record<number, number | null>>({});
   const { width: viewportWidth } = useWindowDimensions();
   const contentWidth = Math.min(viewportWidth, 390) - 40;
   const gridColumns = contentWidth >= 330 ? 4 : 3;
@@ -80,6 +83,16 @@ export default function BinderScreen() {
   }, [gameCards, query, selectedRarity, selectedExpansion, selectedColor, selectedType]);
 
   const totalCopies = gameCards.reduce((sum, card) => sum + card.quantity, 0);
+
+  useEffect(() => {
+    let active = true;
+    void getCardTraderMinimumPrices(gameCards)
+      .then((prices) => { if (active) setMarketPrices(prices); })
+      .catch(() => {
+        if (active) setMarketPrices(Object.fromEntries(gameCards.map((card) => [card.id, null])));
+      });
+    return () => { active = false; };
+  }, [gameCards]);
 
   const confirmRemove = (card: BinderCard) => {
     Alert.alert('Rimuovere la carta?', `“${card.name}” verrà tolta dal raccoglitore.`, [
@@ -126,6 +139,13 @@ export default function BinderScreen() {
               <View style={styles.binderActions}>
                 <Pressable style={styles.scanButton} onPress={() => router.push({ pathname: '/camera', params: { game: selectedGame } })} accessibilityLabel="Scansiona una carta">
                   <Text style={styles.scanButtonText}>⌾</Text>
+                </Pressable>
+                <Pressable
+                  style={[styles.editButton, editMode && styles.editButtonActive]}
+                  onPress={() => setEditMode((current) => !current)}
+                  accessibilityLabel={editMode ? 'Termina modifica raccolta' : 'Modifica raccolta'}
+                >
+                  <Text style={[styles.editButtonText, editMode && styles.editButtonTextActive]}>{editMode ? 'Fine' : 'Modifica'}</Text>
                 </Pressable>
                 <Pressable style={styles.addButton} onPress={() => router.push({ pathname: '/add-card', params: { game: selectedGame } })}>
                   <Text style={styles.addButtonText}>＋  Aggiungi</Text>
@@ -180,7 +200,17 @@ export default function BinderScreen() {
         key={`${viewMode}-${gridColumns}`}
         numColumns={viewMode === 'grid' ? gridColumns : 1}
         columnWrapperStyle={viewMode === 'grid' ? styles.cardRow : undefined}
-        renderItem={({ item }) => <CardTile card={item} viewMode={viewMode} tileWidth={gridItemWidth} onLongPress={() => confirmRemove(item)} />}
+        renderItem={({ item }) => (
+          <CardTile
+            card={item}
+            viewMode={viewMode}
+            tileWidth={gridItemWidth}
+            editMode={editMode}
+            marketPrice={marketPrices[item.id]}
+            onPress={() => editMode && router.push({ pathname: '/add-card', params: { game: selectedGame, cardId: String(item.id) } })}
+            onLongPress={() => confirmRemove(item)}
+          />
+        )}
         ListEmptyComponent={
           <View style={styles.emptyState}>
             <View style={styles.emptyArtwork}>
@@ -234,11 +264,11 @@ function FilterRow({
   );
 }
 
-function CardTile({ card, viewMode, tileWidth, onLongPress }: { card: BinderCard; viewMode: 'grid' | 'list'; tileWidth: number; onLongPress: () => void }) {
+function CardTile({ card, viewMode, tileWidth, editMode, marketPrice, onPress, onLongPress }: { card: BinderCard; viewMode: 'grid' | 'list'; tileWidth: number; editMode: boolean; marketPrice: number | null | undefined; onPress: () => void; onLongPress: () => void }) {
   const game = GAMES.find((entry) => entry.id === card.game)!;
   if (viewMode === 'list') {
     return (
-      <Pressable style={styles.listCard} onLongPress={onLongPress} delayLongPress={450}>
+      <Pressable style={[styles.listCard, editMode && styles.editableCard]} onPress={onPress} onLongPress={onLongPress} delayLongPress={450}>
         <View style={[styles.listImageFrame, { backgroundColor: game.surface }]}>
           {card.imageUri ? <Image source={{ uri: card.imageUri }} style={styles.listImage} resizeMode="contain" /> : <Text style={[styles.listFallback, { color: game.color }]}>{game.symbol}</Text>}
         </View>
@@ -248,15 +278,16 @@ function CardTile({ card, viewMode, tileWidth, onLongPress }: { card: BinderCard
             <Text style={[styles.listGameTag, { color: game.color }]}>{game.shortLabel}</Text>
           </View>
           <Text style={styles.listMeta} numberOfLines={1}>{card.setName || 'Set non indicato'}{card.collectorNumber ? ` · ${card.collectorNumber}` : ''}</Text>
-          <Text style={styles.listMeta} numberOfLines={1}>{[card.rarity, card.typeLine].filter(Boolean).join(' · ') || card.condition}</Text>
+          <Text style={styles.listMeta} numberOfLines={1}>{[card.rarity, card.typeLine].filter(Boolean).join(' · ') || 'Carta raccolta'}</Text>
           {card.game === 'magic' && card.colors?.length ? <Text style={styles.listMeta}>Colori: {card.colors.join(' · ')}</Text> : null}
+          <Text style={styles.listPrice}>{marketPrice === undefined ? 'Prezzo in caricamento...' : marketPrice === null ? 'Prezzo —' : `Da € ${marketPrice.toFixed(2)}`}</Text>
         </View>
         <View style={styles.listQuantity}><Text style={styles.listQuantityText}>×{card.quantity}</Text></View>
       </Pressable>
     );
   }
   return (
-    <Pressable style={[styles.cardTile, { width: tileWidth }]} onLongPress={onLongPress} delayLongPress={450}>
+    <Pressable style={[styles.cardTile, { width: tileWidth }, editMode && styles.editableCard]} onPress={onPress} onLongPress={onLongPress} delayLongPress={450}>
       <View style={[styles.cardImage, { width: tileWidth - 8, height: Math.round((tileWidth - 8) / 0.714), backgroundColor: game.surface }]}>
         {card.imageUri ? (
           <Image source={{ uri: card.imageUri }} style={styles.cardPhoto} resizeMode="contain" />
@@ -272,7 +303,8 @@ function CardTile({ card, viewMode, tileWidth, onLongPress }: { card: BinderCard
       </View>
       <Text style={styles.cardName} numberOfLines={1}>{card.name}</Text>
       <Text style={styles.cardMeta} numberOfLines={1}>{card.setName || game.label}{card.collectorNumber ? ` · ${card.collectorNumber}` : ''}</Text>
-      <Text style={styles.cardFacet} numberOfLines={1}>{card.rarity ?? card.condition}</Text>
+      <Text style={styles.cardFacet} numberOfLines={1}>{card.rarity ?? 'Carta raccolta'}</Text>
+      <Text style={styles.cardPrice} numberOfLines={1}>{marketPrice === undefined ? '...' : marketPrice === null ? '€ —' : `€ ${marketPrice.toFixed(2)}`}</Text>
     </Pressable>
   );
 }
@@ -332,6 +364,10 @@ const styles = StyleSheet.create({
   binderActions: { flexDirection: 'row', alignItems: 'center', gap: 7 },
   scanButton: { width: 38, height: 38, borderRadius: 11, backgroundColor: COLORS.surface, borderWidth: 1, borderColor: COLORS.border, alignItems: 'center', justifyContent: 'center' },
   scanButtonText: { color: COLORS.accent, fontSize: 20 },
+  editButton: { borderRadius: 12, borderWidth: 1, borderColor: COLORS.border, backgroundColor: COLORS.surface, paddingHorizontal: 10, paddingVertical: 10, marginBottom: 2 },
+  editButtonActive: { borderColor: COLORS.accent, backgroundColor: '#393442' },
+  editButtonText: { color: COLORS.muted, fontSize: 10, fontWeight: '800' },
+  editButtonTextActive: { color: COLORS.accent },
   addButton: { backgroundColor: '#574D63', borderRadius: 12, paddingHorizontal: 14, paddingVertical: 10, marginBottom: 2 },
   addButtonText: { color: '#E2DFD8', fontSize: 11, fontWeight: '800' },
   searchBox: { minHeight: 44, flexDirection: 'row', alignItems: 'center', paddingHorizontal: 13, backgroundColor: COLORS.surface, borderRadius: 13, borderWidth: 1, borderColor: COLORS.border },
@@ -360,6 +396,7 @@ const styles = StyleSheet.create({
   viewButtonText: { color: COLORS.muted, fontSize: 8, fontWeight: '700' },
   viewButtonTextActive: { color: COLORS.accent },
   cardRow: { gap: 6, marginBottom: 9 },
+  editableCard: { borderColor: COLORS.accent, borderWidth: 2 },
   cardTile: { width: 82, padding: 4, backgroundColor: COLORS.surface, borderColor: COLORS.border, borderWidth: 1, borderRadius: 11, shadowColor: '#101116', shadowOpacity: 0.12, shadowRadius: 8, shadowOffset: { width: 0, height: 3 }, elevation: 1 },
   cardImage: { borderRadius: 7, alignItems: 'center', justifyContent: 'center', overflow: 'hidden', position: 'relative' },
   cardPhoto: { width: '100%', height: '100%' },
@@ -373,6 +410,7 @@ const styles = StyleSheet.create({
   cardName: { color: COLORS.text, fontSize: 9, lineHeight: 11, fontWeight: '700', marginTop: 5 },
   cardMeta: { color: COLORS.muted, fontSize: 6, marginTop: 2 },
   cardFacet: { color: '#AAB59F', fontSize: 6, marginTop: 3 },
+  cardPrice: { color: '#D1B276', fontSize: 7, marginTop: 3, fontWeight: '800' },
   listCard: { flexDirection: 'row', alignItems: 'center', minHeight: 83, padding: 9, gap: 11, backgroundColor: COLORS.surface, borderColor: COLORS.border, borderWidth: 1, borderRadius: 13, marginBottom: 8 },
   listImageFrame: { width: 52, height: 69, borderRadius: 7, overflow: 'hidden', justifyContent: 'center', alignItems: 'center' },
   listImage: { width: '100%', height: '100%' },
@@ -382,6 +420,7 @@ const styles = StyleSheet.create({
   listCardName: { flex: 1, color: COLORS.text, fontSize: 12, fontWeight: '800' },
   listGameTag: { fontSize: 7, fontWeight: '900' },
   listMeta: { color: COLORS.muted, fontSize: 8 },
+  listPrice: { color: '#D1B276', fontSize: 9, fontWeight: '800', marginTop: 2 },
   listQuantity: { minWidth: 28, paddingHorizontal: 6, paddingVertical: 5, backgroundColor: '#26282D', borderRadius: 7, alignItems: 'center' },
   listQuantityText: { color: COLORS.text, fontSize: 8, fontWeight: '800' },
   emptyState: { alignItems: 'center', paddingTop: 12, paddingBottom: 32, paddingHorizontal: 14 },

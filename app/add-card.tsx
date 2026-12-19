@@ -15,10 +15,8 @@ import {
   TextInput,
   View,
 } from 'react-native';
-import { addCard, GAMES, GameId } from '../src/db/cards';
-import { scryfallProvider } from '../src/catalog/scryfall';
-import { yugiohProvider } from '../src/catalog/yugioh';
-import { onepieceProvider } from '../src/catalog/onepiece';
+import { addCard, GAMES, GameId, listCards, updateCard } from '../src/db/cards';
+import { apiTcgProviders } from '../src/catalog/apitcg';
 import type { CatalogCard, CatalogPrinting } from '../src/catalog/types';
 
 const BG = '#22242A';
@@ -27,11 +25,12 @@ const BORDER = '#3D4048';
 const TEXT = '#E2DFD8';
 const MUTED = '#A5A39F';
 const ACCENT = '#B9A8D2';
-const CONDITIONS = ['Near Mint', 'Excellent', 'Good', 'Played'];
 
 export default function AddCardScreen() {
   const db = useSQLiteContext();
-  const params = useLocalSearchParams<{ photoUri?: string; game?: GameId }>();
+  const params = useLocalSearchParams<{ photoUri?: string; game?: GameId; cardId?: string }>();
+  const editingCardId = typeof params.cardId === 'string' ? Number(params.cardId) : null;
+  const isEditing = Number.isFinite(editingCardId);
   const photoUri = typeof params.photoUri === 'string' ? params.photoUri : undefined;
   const [game, setGame] = useState<GameId>(params.game ?? 'magic');
   const [name, setName] = useState('');
@@ -52,7 +51,21 @@ export default function AddCardScreen() {
   const [catalogLoading, setCatalogLoading] = useState(false);
   const [catalogError, setCatalogError] = useState('');
   const [saving, setSaving] = useState(false);
-  const catalogProvider = game === 'magic' ? scryfallProvider : game === 'yugioh' ? yugiohProvider : game === 'onepiece' ? onepieceProvider : null;
+
+  useEffect(() => {
+    if (!isEditing || !editingCardId) return;
+    void listCards(db).then((cards) => {
+      const card = cards.find((entry) => entry.id === editingCardId);
+      if (!card) return;
+      setGame(card.game);
+      setName(card.name);
+      setSetName(card.setName ?? '');
+      setCollectorNumber(card.collectorNumber ?? '');
+      setQuantity(String(card.quantity));
+      setCondition(card.condition);
+    });
+  }, [db, editingCardId, isEditing]);
+  const catalogProvider = apiTcgProviders[game];
 
   const setOptions = useMemo(() => {
     const options = new Map<string, CatalogPrinting>();
@@ -81,11 +94,7 @@ export default function AddCardScreen() {
     const controller = new AbortController();
     setPrintingsLoading(true);
     setPrintingsError('');
-    const provider = selectedCatalogCard.game === 'yugioh'
-      ? yugiohProvider
-      : selectedCatalogCard.game === 'onepiece'
-        ? onepieceProvider
-        : scryfallProvider;
+    const provider = apiTcgProviders[selectedCatalogCard.game];
     provider.getPrintings(selectedCatalogCard, controller.signal).then((printings) => {
       if (controller.signal.aborted) return;
       const orderedPrintings = [...printings].sort((a, b) =>
@@ -136,7 +145,7 @@ export default function AddCardScreen() {
       } catch (error) {
         if (!controller.signal.aborted) {
           setCatalogResults([]);
-          setCatalogError('Catalogo temporaneamente non disponibile. Puoi inserire la carta manualmente.');
+          setCatalogError(error instanceof Error ? error.message : 'Catalogo temporaneamente non disponibile. Puoi inserire la carta manualmente.');
           console.warn('Card catalog search failed', error);
         }
       } finally {
@@ -201,7 +210,7 @@ export default function AddCardScreen() {
           }
         }
       }
-      await addCard(db, {
+      const cardData = {
         game,
         name: name.trim(),
         setName: (catalogProvider && selectedCatalogCard ? selectedPrinting?.setName : setNameValue)?.trim() || null,
@@ -214,7 +223,20 @@ export default function AddCardScreen() {
         purchasePrice: null,
         marketValue: null,
         imageUri: permanentImageUri ?? (catalogProvider && selectedCatalogCard ? selectedPrinting?.imageUrl ?? selectedCatalogCard.imageUrl ?? null : null),
-      });
+      };
+
+      if (isEditing && editingCardId) {
+        const existing = (await listCards(db)).find((entry) => entry.id === editingCardId);
+        if (existing) {
+          await updateCard(db, {
+            ...existing,
+            ...cardData,
+            imageUri: permanentImageUri ?? (catalogProvider && selectedCatalogCard ? selectedPrinting?.imageUrl ?? selectedCatalogCard.imageUrl ?? existing.imageUri : existing.imageUri),
+          });
+        }
+      } else {
+        await addCard(db, cardData);
+      }
       router.back();
     } catch (error) {
       console.error('Unable to save card', error);
@@ -405,27 +427,15 @@ export default function AddCardScreen() {
               </View>
             </View>
           )}
-          <View style={styles.twoColumns}>
-            <View style={styles.columnSmall}>
-              <Text style={styles.inputLabel}>Quantità</Text>
-              <TextInput value={quantity} onChangeText={setQuantity} keyboardType="number-pad" style={styles.input} />
-            </View>
-            <View style={styles.column}>
-              <Text style={styles.inputLabel}>Condizione</Text>
-              <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.conditionList}>
-                {CONDITIONS.map((item) => (
-                  <Pressable key={item} onPress={() => setCondition(item)} style={[styles.conditionChip, condition === item && { backgroundColor: GAMES.find((entry) => entry.id === game)?.surface, borderColor: GAMES.find((entry) => entry.id === game)?.color }]}>
-                    <Text style={[styles.conditionText, condition === item && { color: GAMES.find((entry) => entry.id === game)?.color }]}>{item}</Text>
-                  </Pressable>
-                ))}
-              </ScrollView>
-            </View>
+          <View style={styles.columnSmall}>
+            <Text style={styles.inputLabel}>Quantità</Text>
+            <TextInput value={quantity} onChangeText={setQuantity} keyboardType="number-pad" style={styles.input} />
           </View>
           <Text style={styles.privacyNote}>La collezione resta sul telefono. Per Magic, set e numero derivano dalla stampa selezionata.</Text>
         </ScrollView>
         <View style={styles.footer}>
           <Pressable onPress={save} disabled={saving} style={[styles.saveButton, saving && styles.saveButtonDisabled]}>
-            <Text style={styles.saveButtonText}>{saving ? 'Salvataggio…' : 'Salva nel raccoglitore'}</Text>
+            <Text style={styles.saveButtonText}>{saving ? 'Salvataggio…' : isEditing ? 'Salva modifiche' : 'Salva nel raccoglitore'}</Text>
             <Text style={styles.saveButtonArrow}>↗</Text>
           </Pressable>
         </View>

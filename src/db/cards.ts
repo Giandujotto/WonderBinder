@@ -122,6 +122,28 @@ export async function addCard(db: SQLiteDatabase, card: NewCard): Promise<void> 
   );
 }
 
+export async function updateCard(db: SQLiteDatabase, card: BinderCard): Promise<void> {
+  await db.runAsync(
+    `UPDATE cards SET
+      game = ?, name = ?, set_name = ?, collector_number = ?, rarity = ?, color_identity = ?,
+      type_line = ?, quantity = ?, condition = ?, purchase_price = ?, market_value = ?, image_uri = ?
+    WHERE id = ?`,
+    card.game,
+    card.name.trim(),
+    card.setName,
+    card.collectorNumber,
+    card.rarity,
+    card.colors ? JSON.stringify(card.colors) : null,
+    card.typeLine,
+    card.quantity,
+    card.condition,
+    card.purchasePrice,
+    card.marketValue,
+    card.imageUri,
+    card.id,
+  );
+}
+
 export async function removeCard(db: SQLiteDatabase, id: number): Promise<void> {
   await db.runAsync('DELETE FROM cards WHERE id = ?', id);
 }

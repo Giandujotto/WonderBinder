@@ -2,8 +2,15 @@ import { useCallback, useMemo, useState } from 'react';
 import { router, useFocusEffect } from 'expo-router';
 import { useSQLiteContext } from 'expo-sqlite';
 import { SafeAreaView } from 'react-native-safe-area-context';
-import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { Image, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { BinderCard, GAMES, listCards } from '../src/db/cards';
+
+const CARD_BACKS = {
+  magic: require('../assets/card-backs/magic-back.jpg'),
+  yugioh: require('../assets/card-backs/yugioh-back.png'),
+  pokemon: require('../assets/card-backs/pokemon-back.png'),
+  onepiece: require('../assets/card-backs/onepiece-back.webp'),
+};
 
 const COLORS = {
   background: '#22242A',
@@ -49,6 +56,14 @@ export default function HomeScreen() {
               <Text style={styles.brandName}>WonderBinder</Text>
               <Text style={styles.brandCaption}>LA TUA COLLEZIONE, IN ORDINE</Text>
             </View>
+            <Pressable
+              onPress={() => router.push('/cardtrader')}
+              style={({ pressed }) => [styles.cardTraderButton, pressed && styles.cardTraderButtonPressed]}
+              accessibilityRole="button"
+              accessibilityLabel="Configurazione chiavi API"
+            >
+              <Text style={styles.cardTraderButtonText}>API</Text>
+            </Pressable>
           </View>
           <Text style={styles.totalCount}>{counts.total} {counts.total === 1 ? 'carta' : 'carte'} in archivio. Contate, promesso.</Text>
         </View>
@@ -76,10 +91,12 @@ export default function HomeScreen() {
                 accessibilityRole="button"
                 accessibilityLabel={`${game.label}, ${count} ${count === 1 ? 'carta' : 'carte'}`}
               >
-                <View style={[styles.gameBack, { borderColor: game.color }, game.id === 'magic' && styles.magicBack, game.id === 'yugioh' && styles.yugiohBack, game.id === 'onepiece' && styles.onepieceBack, game.id === 'pokemon' && styles.pokemonBack]}>
-                  <View style={[styles.gameBackInner, { borderColor: `${game.color}99` }]}>
-                    <Text style={[styles.gameBackSymbol, { color: game.color }]}>{game.symbol}</Text>
-                  </View>
+                <View style={styles.gameBack}>
+                  <Image
+                    source={CARD_BACKS[game.id]}
+                    style={styles.gameBackImage}
+                    resizeMode="cover"
+                  />
                 </View>
                 <View style={[styles.gameMark, { backgroundColor: `${game.color}20` }]}>
                   <Text style={[styles.gameSymbol, { color: game.color }]}>{game.symbol}</Text>
@@ -113,6 +130,9 @@ const styles = StyleSheet.create({
   logoLetter: { color: '#E2DFD8', fontSize: 17, fontWeight: '900', fontStyle: 'italic' },
   logoSpark: { position: 'absolute', right: 3, top: 1, color: '#9ABBB2', fontSize: 6 },
   brandCopy: { flex: 1 },
+  cardTraderButton: { width: 40, height: 40, borderRadius: 12, borderWidth: 1, borderColor: COLORS.border, backgroundColor: COLORS.surface, alignItems: 'center', justifyContent: 'center' },
+  cardTraderButtonPressed: { opacity: 0.78 },
+  cardTraderButtonText: { color: COLORS.text, fontSize: 11, fontWeight: '900' },
   brandName: { color: COLORS.text, fontSize: 22, fontWeight: '900' },
   brandCaption: { color: COLORS.muted, fontSize: 8, fontWeight: '800', letterSpacing: 1.4, marginTop: 4 },
   totalCount: { color: COLORS.muted, fontSize: 9, marginTop: 14, marginLeft: 2 },
@@ -123,13 +143,8 @@ const styles = StyleSheet.create({
   gameGrid: { flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'space-between', rowGap: 12 },
   gameTile: { width: '47%', aspectRatio: 0.714, minWidth: 0, borderRadius: 16, borderWidth: 1, padding: 13, alignItems: 'flex-start', overflow: 'hidden' },
   gameTilePressed: { opacity: 0.78, transform: [{ scale: 0.98 }] },
-  gameBack: { position: 'absolute', right: -10, bottom: -24, width: 88, height: 124, borderRadius: 10, borderWidth: 2, backgroundColor: '#25272D', transform: [{ rotate: '8deg' }], alignItems: 'center', justifyContent: 'center', overflow: 'hidden' },
-  magicBack: { backgroundColor: '#303A3A' },
-  yugiohBack: { backgroundColor: '#373341' },
-  onepieceBack: { backgroundColor: '#3D3334' },
-  pokemonBack: { backgroundColor: '#3B372F' },
-  gameBackInner: { width: 68, height: 104, borderRadius: 7, borderWidth: 1, alignItems: 'center', justifyContent: 'center', backgroundColor: '#FFFFFF08' },
-  gameBackSymbol: { fontSize: 31, fontWeight: '700', opacity: 0.75 },
+  gameBack: { position: 'absolute', right: -10, bottom: -24, width: 88, height: 124, borderRadius: 10, borderWidth: 2, borderColor: '#D7D2C866', backgroundColor: '#25272D', transform: [{ rotate: '8deg' }], overflow: 'hidden' },
+  gameBackImage: { width: '100%', height: '100%' },
   gameMark: { width: 40, height: 40, borderRadius: 12, alignItems: 'center', justifyContent: 'center' },
   gameSymbol: { fontSize: 22, fontWeight: '700' },
   gameIndex: { color: COLORS.muted, fontSize: 7, fontWeight: '800', letterSpacing: 1.1, marginTop: 11 },
