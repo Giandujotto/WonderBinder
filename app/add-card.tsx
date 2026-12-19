@@ -18,6 +18,7 @@ import {
 import { addCard, GAMES, GameId } from '../src/db/cards';
 import { scryfallProvider } from '../src/catalog/scryfall';
 import { yugiohProvider } from '../src/catalog/yugioh';
+import { onepieceProvider } from '../src/catalog/onepiece';
 import type { CatalogCard, CatalogPrinting } from '../src/catalog/types';
 
 const BG = '#22242A';
@@ -30,9 +31,9 @@ const CONDITIONS = ['Near Mint', 'Excellent', 'Good', 'Played'];
 
 export default function AddCardScreen() {
   const db = useSQLiteContext();
-  const params = useLocalSearchParams<{ photoUri?: string }>();
+  const params = useLocalSearchParams<{ photoUri?: string; game?: GameId }>();
   const photoUri = typeof params.photoUri === 'string' ? params.photoUri : undefined;
-  const [game, setGame] = useState<GameId>('magic');
+  const [game, setGame] = useState<GameId>(params.game ?? 'magic');
   const [name, setName] = useState('');
   const [setNameValue, setSetName] = useState('');
   const [collectorNumber, setCollectorNumber] = useState('');
@@ -51,7 +52,7 @@ export default function AddCardScreen() {
   const [catalogLoading, setCatalogLoading] = useState(false);
   const [catalogError, setCatalogError] = useState('');
   const [saving, setSaving] = useState(false);
-  const catalogProvider = game === 'magic' ? scryfallProvider : game === 'yugioh' ? yugiohProvider : null;
+  const catalogProvider = game === 'magic' ? scryfallProvider : game === 'yugioh' ? yugiohProvider : game === 'onepiece' ? onepieceProvider : null;
 
   const setOptions = useMemo(() => {
     const options = new Map<string, CatalogPrinting>();
@@ -80,7 +81,11 @@ export default function AddCardScreen() {
     const controller = new AbortController();
     setPrintingsLoading(true);
     setPrintingsError('');
-    const provider = selectedCatalogCard.game === 'yugioh' ? yugiohProvider : scryfallProvider;
+    const provider = selectedCatalogCard.game === 'yugioh'
+      ? yugiohProvider
+      : selectedCatalogCard.game === 'onepiece'
+        ? onepieceProvider
+        : scryfallProvider;
     provider.getPrintings(selectedCatalogCard, controller.signal).then((printings) => {
       if (controller.signal.aborted) return;
       const orderedPrintings = [...printings].sort((a, b) =>
@@ -244,7 +249,9 @@ export default function AddCardScreen() {
           <Text style={[styles.label, styles.sectionLabel]}>DETTAGLI DELLA CARTA</Text>
           {catalogProvider && (
             <View style={styles.catalogSection}>
-              <Text style={styles.inputLabel}>{game === 'magic' ? 'CERCA SU SCRYFALL · ITALIANO' : 'CERCA SU YGOPRODECK · ITALIANO'}</Text>
+              <Text style={styles.inputLabel}>
+                {game === 'magic' ? 'CERCA SU SCRYFALL · ITALIANO' : game === 'yugioh' ? 'CERCA SU YGOPRODECK · ITALIANO' : 'CERCA NEL CATALOGO ONE PIECE'}
+              </Text>
               <View style={styles.catalogSearchBox}>
                 <Text style={styles.catalogSearchIcon}>⌕</Text>
                 <TextInput
@@ -253,12 +260,12 @@ export default function AddCardScreen() {
                     setCatalogQuery(value);
                     setSelectedCatalogCard(null);
                   }}
-                  placeholder={game === 'magic' ? 'Nome della carta in italiano o inglese…' : 'Nome italiano della carta Yu-Gi-Oh!…'}
+                  placeholder={game === 'magic' ? 'Nome della carta in italiano o inglese…' : game === 'yugioh' ? 'Nome italiano della carta Yu-Gi-Oh!…' : 'Nome della carta One Piece…'}
                   placeholderTextColor="#929097"
                   style={styles.catalogSearchInput}
                   returnKeyType="search"
                   autoCorrect={false}
-                  accessibilityLabel={game === 'magic' ? 'Cerca carte Magic su Scryfall' : 'Cerca carte Yu-Gi-Oh! su YGOPRODeck'}
+                  accessibilityLabel={game === 'magic' ? 'Cerca carte Magic su Scryfall' : game === 'yugioh' ? 'Cerca carte Yu-Gi-Oh! su YGOPRODeck' : 'Cerca carte One Piece'}
                 />
                 {catalogLoading && <Text style={styles.loadingMark}>···</Text>}
               </View>
@@ -278,16 +285,16 @@ export default function AddCardScreen() {
                       )}
                       <View style={styles.resultCopy}>
                         <Text style={styles.resultName} numberOfLines={1}>{card.name}</Text>
-                        <Text style={styles.resultMeta} numberOfLines={1}>{card.setName ?? 'Magic'} · #{card.collectorNumber ?? '—'}</Text>
+                        <Text style={styles.resultMeta} numberOfLines={1}>{card.setName ?? GAMES.find((entry) => entry.id === game)?.label} · #{card.collectorNumber ?? '—'}</Text>
                       </View>
                     </Pressable>
                   ))}
                 </View>
               )}
               {selectedCatalogCard && (
-                <Text style={styles.selectedCatalogNote}>✓ Selezionata da {game === 'magic' ? 'Scryfall' : 'YGOPRODeck'} · controlla i dettagli prima di salvare</Text>
+                <Text style={styles.selectedCatalogNote}>✓ Selezionata da {game === 'magic' ? 'Scryfall' : game === 'yugioh' ? 'YGOPRODeck' : 'OPTCG API'} · controlla i dettagli prima di salvare</Text>
               )}
-              <Text style={styles.catalogAttribution}>Dati e immagini: {game === 'magic' ? 'Scryfall' : 'YGOPRODeck'}.</Text>
+              <Text style={styles.catalogAttribution}>Dati e immagini: {game === 'magic' ? 'Scryfall' : game === 'yugioh' ? 'YGOPRODeck' : 'OPTCG API'}.</Text>
             </View>
           )}
           {catalogProvider && selectedCatalogCard && (

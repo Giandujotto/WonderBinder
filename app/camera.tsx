@@ -1,10 +1,11 @@
 import { useRef, useState } from 'react';
 import { CameraView, useCameraPermissions } from 'expo-camera';
-import { router } from 'expo-router';
+import { router, useLocalSearchParams } from 'expo-router';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { Alert, Pressable, StyleSheet, Text, View } from 'react-native';
 
 export default function CameraScreen() {
+  const params = useLocalSearchParams<{ game?: string }>();
   const cameraRef = useRef<CameraView>(null);
   const [permission, requestPermission] = useCameraPermissions();
   const [cameraReady, setCameraReady] = useState(false);
@@ -16,7 +17,7 @@ export default function CameraScreen() {
     try {
       const picture = await cameraRef.current.takePictureAsync({ quality: 0.88 });
       if (picture?.uri) {
-        router.push({ pathname: '/add-card', params: { photoUri: picture.uri } });
+        router.replace({ pathname: '/add-card', params: { photoUri: picture.uri, game: params.game } });
       }
     } catch (error) {
       console.error('Unable to capture card photo', error);

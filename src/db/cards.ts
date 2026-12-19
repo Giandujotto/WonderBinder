@@ -2,9 +2,9 @@ import type { SQLiteDatabase } from 'expo-sqlite';
 
 export const GAMES = [
   { id: 'magic', label: 'Magic', shortLabel: 'MTG', color: '#9ABBB2', surface: '#303A3A', border: '#485754', symbol: '✦' },
-  { id: 'pokemon', label: 'Pokémon', shortLabel: 'POK', color: '#D1B276', surface: '#3B372F', border: '#5B5140', symbol: '◉' },
   { id: 'yugioh', label: 'Yu-Gi-Oh!', shortLabel: 'YGO', color: '#B9A8D2', surface: '#373341', border: '#554B61', symbol: '◇' },
   { id: 'onepiece', label: 'One Piece', shortLabel: 'OP', color: '#D29B91', surface: '#3D3334', border: '#5E4A49', symbol: '☠' },
+  { id: 'pokemon', label: 'Pokémon', shortLabel: 'POK', color: '#D1B276', surface: '#3B372F', border: '#5B5140', symbol: '◉' },
 ] as const;
 
 export type GameId = (typeof GAMES)[number]['id'];
