@@ -1,18 +1,45 @@
 import type { SQLiteDatabase } from 'expo-sqlite';
+import { File } from 'expo-file-system';
+import { Platform } from 'react-native';
+import { initializeYugiohIndexTables } from '../catalog/yugiohIndex';
 
 export const GAMES = [
-  { id: 'magic', label: 'Magic', shortLabel: 'MTG', color: '#9ABBB2', surface: '#303A3A', border: '#485754', symbol: '✦' },
-  { id: 'yugioh', label: 'Yu-Gi-Oh!', shortLabel: 'YGO', color: '#B9A8D2', surface: '#373341', border: '#554B61', symbol: '◇' },
-  { id: 'onepiece', label: 'One Piece', shortLabel: 'OP', color: '#D29B91', surface: '#3D3334', border: '#5E4A49', symbol: '☠' },
-  { id: 'pokemon', label: 'Pokémon', shortLabel: 'POK', color: '#D1B276', surface: '#3B372F', border: '#5B5140', symbol: '◉' },
+  { id: 'magic', label: 'Magic', fullLabel: 'Magic: The Gathering', shortLabel: 'MTG', color: '#8FD3C1', surface: '#1E2B2A', border: '#2F4643', symbol: '✦' },
+  { id: 'yugioh', label: 'Yu-Gi-Oh!', fullLabel: 'Yu-Gi-Oh! TCG', shortLabel: 'YGO', color: '#C7B2F0', surface: '#26223A', border: '#3E3660', symbol: '◈' },
+  { id: 'onepiece', label: 'One Piece', fullLabel: 'One Piece Card Game', shortLabel: 'OP', color: '#F2A28F', surface: '#33231F', border: '#5A3A33', symbol: '☠' },
+  { id: 'pokemon', label: 'Pokémon', fullLabel: 'Pokémon GCC', shortLabel: 'PKM', color: '#F0CD72', surface: '#322B1A', border: '#57492A', symbol: '◓' },
 ] as const;
 
 export type GameId = (typeof GAMES)[number]['id'];
+export type Game = (typeof GAMES)[number];
+
+export function getGame(id: string | undefined): Game {
+  return GAMES.find((game) => game.id === id) ?? GAMES[0];
+}
+
+export const CONDITIONS = [
+  { id: 'Mint', short: 'M' },
+  { id: 'Near Mint', short: 'NM' },
+  { id: 'Excellent', short: 'EX' },
+  { id: 'Good', short: 'GD' },
+  { id: 'Light Played', short: 'LP' },
+  { id: 'Played', short: 'PL' },
+  { id: 'Poor', short: 'PO' },
+] as const;
 
 export type BinderCard = {
   id: number;
   game: GameId;
+  /** Display name: Italian when known, otherwise English. */
   name: string;
+  nameEn: string | null;
+  nameIt: string | null;
+  /** Catalog identifier (Scryfall id, Konami passcode, TCGdex id, OPTCG id). */
+  externalId: string | null;
+  /** Catalog the card was selected from, e.g. "scryfall". Null for manual entries. */
+  source: string | null;
+  /** Printed language of the owned copy, e.g. "it" or "en". */
+  language: string | null;
   setName: string | null;
   collectorNumber: string | null;
   rarity: string | null;
@@ -32,6 +59,11 @@ type CardRow = {
   id: number;
   game: GameId;
   name: string;
+  name_en: string | null;
+  name_it: string | null;
+  external_id: string | null;
+  source: string | null;
+  language: string | null;
   set_name: string | null;
   collector_number: string | null;
   rarity: string | null;
@@ -45,15 +77,30 @@ type CardRow = {
   created_at: string;
 };
 
+function parseColors(value: string | null): string[] | null {
+  if (!value) return null;
+  try {
+    const parsed: unknown = JSON.parse(value);
+    return Array.isArray(parsed) ? parsed.map(String) : null;
+  } catch {
+    return null;
+  }
+}
+
 function mapCard(row: CardRow): BinderCard {
   return {
     id: row.id,
     game: row.game,
     name: row.name,
+    nameEn: row.name_en,
+    nameIt: row.name_it,
+    externalId: row.external_id,
+    source: row.source,
+    language: row.language,
     setName: row.set_name,
     collectorNumber: row.collector_number,
     rarity: row.rarity,
-    colors: row.color_identity ? JSON.parse(row.color_identity) as string[] : null,
+    colors: parseColors(row.color_identity),
     typeLine: row.type_line,
     quantity: row.quantity,
     condition: row.condition,
@@ -91,9 +138,15 @@ export async function initializeDatabase(db: SQLiteDatabase) {
     ['rarity', 'TEXT'],
     ['color_identity', 'TEXT'],
     ['type_line', 'TEXT'],
+    ['name_en', 'TEXT'],
+    ['name_it', 'TEXT'],
+    ['external_id', 'TEXT'],
+    ['source', 'TEXT'],
+    ['language', 'TEXT'],
   ]) {
     if (!existingColumns.has(name)) await db.execAsync(`ALTER TABLE cards ADD COLUMN ${name} ${definition}`);
   }
+  await initializeYugiohIndexTables(db);
 }
 
 export async function listCards(db: SQLiteDatabase): Promise<BinderCard[]> {
@@ -101,14 +154,20 @@ export async function listCards(db: SQLiteDatabase): Promise<BinderCard[]> {
   return rows.map(mapCard);
 }
 
-export async function addCard(db: SQLiteDatabase, card: NewCard): Promise<void> {
-  await db.runAsync(
-    `INSERT INTO cards (
-      game, name, set_name, collector_number, rarity, color_identity, type_line, quantity, condition,
-      purchase_price, market_value, image_uri
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)` ,
+export async function getCard(db: SQLiteDatabase, id: number): Promise<BinderCard | null> {
+  const row = await db.getFirstAsync<CardRow>('SELECT * FROM cards WHERE id = ?', id);
+  return row ? mapCard(row) : null;
+}
+
+function cardParams(card: NewCard) {
+  return [
     card.game,
     card.name.trim(),
+    card.nameEn,
+    card.nameIt,
+    card.externalId,
+    card.source,
+    card.language,
     card.setName,
     card.collectorNumber,
     card.rarity,
@@ -119,31 +178,46 @@ export async function addCard(db: SQLiteDatabase, card: NewCard): Promise<void> 
     card.purchasePrice,
     card.marketValue,
     card.imageUri,
+  ] as const;
+}
+
+export async function addCard(db: SQLiteDatabase, card: NewCard): Promise<void> {
+  await db.runAsync(
+    `INSERT INTO cards (
+      game, name, name_en, name_it, external_id, source, language, set_name, collector_number, rarity,
+      color_identity, type_line, quantity, condition, purchase_price, market_value, image_uri
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    ...cardParams(card),
   );
 }
 
 export async function updateCard(db: SQLiteDatabase, card: BinderCard): Promise<void> {
+  const previous = await getCard(db, card.id);
   await db.runAsync(
     `UPDATE cards SET
-      game = ?, name = ?, set_name = ?, collector_number = ?, rarity = ?, color_identity = ?,
-      type_line = ?, quantity = ?, condition = ?, purchase_price = ?, market_value = ?, image_uri = ?
+      game = ?, name = ?, name_en = ?, name_it = ?, external_id = ?, source = ?, language = ?, set_name = ?,
+      collector_number = ?, rarity = ?, color_identity = ?, type_line = ?, quantity = ?, condition = ?,
+      purchase_price = ?, market_value = ?, image_uri = ?
     WHERE id = ?`,
-    card.game,
-    card.name.trim(),
-    card.setName,
-    card.collectorNumber,
-    card.rarity,
-    card.colors ? JSON.stringify(card.colors) : null,
-    card.typeLine,
-    card.quantity,
-    card.condition,
-    card.purchasePrice,
-    card.marketValue,
-    card.imageUri,
+    ...cardParams(card),
     card.id,
   );
+  if (previous?.imageUri && previous.imageUri !== card.imageUri) deleteLocalImage(previous.imageUri);
 }
 
 export async function removeCard(db: SQLiteDatabase, id: number): Promise<void> {
+  const card = await getCard(db, id);
   await db.runAsync('DELETE FROM cards WHERE id = ?', id);
+  if (card?.imageUri) deleteLocalImage(card.imageUri);
+}
+
+/** Removes a photo or cached catalog image saved by the app; remote URLs are left alone. */
+function deleteLocalImage(uri: string) {
+  if (Platform.OS === 'web' || !uri.startsWith('file:') || !uri.includes('card-photos')) return;
+  try {
+    const file = new File(uri);
+    if (file.exists) file.delete();
+  } catch (error) {
+    console.warn('Unable to delete card image', error);
+  }
 }

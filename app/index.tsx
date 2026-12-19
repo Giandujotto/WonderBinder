@@ -2,156 +2,130 @@ import { useCallback, useMemo, useState } from 'react';
 import { router, useFocusEffect } from 'expo-router';
 import { useSQLiteContext } from 'expo-sqlite';
 import { SafeAreaView } from 'react-native-safe-area-context';
-import { Image, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
-import { BinderCard, GAMES, listCards } from '../src/db/cards';
-
-const CARD_BACKS = {
-  magic: require('../assets/card-backs/magic-back.jpg'),
-  yugioh: require('../assets/card-backs/yugioh-back.png'),
-  pokemon: require('../assets/card-backs/pokemon-back.png'),
-  onepiece: require('../assets/card-backs/onepiece-back.webp'),
-};
-
-const COLORS = {
-  background: '#22242A',
-  surface: '#2C2F36',
-  border: '#3D4048',
-  text: '#E2DFD8',
-  muted: '#A5A39F',
-};
+import { Pressable, ScrollView, StyleSheet, Text, useWindowDimensions, View } from 'react-native';
+import { BinderCard, GAMES, listCards, type Game } from '../src/db/cards';
+import { CardArt, GameEmblem, IconButton } from '../src/components/ui';
+import { colors, radius, type } from '../src/theme';
 
 export default function HomeScreen() {
   const db = useSQLiteContext();
   const [cards, setCards] = useState<BinderCard[]>([]);
+  const { width } = useWindowDimensions();
+  const tileWidth = (Math.min(width, 520) - 40 - 12) / 2;
 
-  const refreshCards = useCallback(async () => {
-    setCards(await listCards(db));
-  }, [db]);
+  useFocusEffect(useCallback(() => {
+    void listCards(db).then(setCards);
+  }, [db]));
 
-  useFocusEffect(
-    useCallback(() => {
-      void refreshCards();
-    }, [refreshCards]),
-  );
-
-  const counts = useMemo(() => {
-    const byGame = new Map(GAMES.map((game) => [game.id, 0]));
-    for (const card of cards) byGame.set(card.game, (byGame.get(card.game) ?? 0) + card.quantity);
-    return { byGame, total: cards.reduce((sum, card) => sum + card.quantity, 0) };
+  const stats = useMemo(() => {
+    const byGame = new Map<string, { copies: number; recent: BinderCard[] }>(GAMES.map((game) => [game.id, { copies: 0, recent: [] }]));
+    for (const card of cards) {
+      const entry = byGame.get(card.game);
+      if (!entry) continue;
+      entry.copies += card.quantity;
+      if (entry.recent.length < 3 && card.imageUri) entry.recent.push(card);
+    }
+    return { byGame, total: cards.reduce((sum, card) => sum + card.quantity, 0), unique: cards.length };
   }, [cards]);
+
+  const activeBinders = GAMES.filter((g) => (stats.byGame.get(g.id)?.copies ?? 0) > 0).length;
 
   return (
     <SafeAreaView style={styles.safeArea} edges={['top', 'bottom']}>
       <ScrollView contentContainerStyle={styles.content} showsVerticalScrollIndicator={false}>
-        <View style={styles.header}>
-          <View style={styles.brandLine}>
-            <View style={styles.logo}>
-              <View style={styles.logoCardBack} />
-              <View style={styles.logoCardFront}>
-                <Text style={styles.logoLetter}>W</Text>
-                <Text style={styles.logoSpark}>✦</Text>
-              </View>
-            </View>
-            <View style={styles.brandCopy}>
-              <Text style={styles.brandName}>WonderBinder</Text>
-              <Text style={styles.brandCaption}>LA TUA COLLEZIONE, IN ORDINE</Text>
-            </View>
-            <Pressable
-              onPress={() => router.push('/cardtrader')}
-              style={({ pressed }) => [styles.cardTraderButton, pressed && styles.cardTraderButtonPressed]}
-              accessibilityRole="button"
-              accessibilityLabel="Configurazione chiavi API"
-            >
-              <Text style={styles.cardTraderButtonText}>API</Text>
-            </Pressable>
+        <View style={styles.topBar}>
+          <View style={styles.logo}>
+            <View style={styles.logoBack} />
+            <View style={styles.logoFront}><Text style={styles.logoLetter}>W</Text></View>
           </View>
-          <Text style={styles.totalCount}>{counts.total} {counts.total === 1 ? 'carta' : 'carte'} in archivio. Contate, promesso.</Text>
+          <Text style={styles.brand}>WonderBinder</Text>
+          <IconButton label="⚙" accessibilityLabel="Impostazioni e integrazioni" onPress={() => router.push('/cardtrader')} />
         </View>
 
-        <View style={styles.sectionHeading}>
-          <View>
-            <Text style={styles.eyebrow}>SCEGLI IL RACCOGLITORE</Text>
-            <Text style={styles.title}>I tuoi giochi</Text>
+        <View style={styles.hero}>
+          <Text style={type.eyebrow}>LA TUA COLLEZIONE</Text>
+          <View style={styles.heroNumbers}>
+            <Text style={styles.heroTotal}>{stats.total}</Text>
+            <Text style={styles.heroUnit}>{stats.total === 1 ? 'carta' : 'carte'}</Text>
           </View>
-          <Text style={styles.gameTotal}>04</Text>
+          <Text style={type.caption}>{stats.unique} {stats.unique === 1 ? 'carta diversa' : 'carte diverse'} in {activeBinders} {activeBinders === 1 ? 'raccoglitore' : 'raccoglitori'} · tutto salvato sul telefono</Text>
         </View>
 
-        <View style={styles.gameGrid}>
-          {GAMES.map((game, index) => {
-            const count = counts.byGame.get(game.id) ?? 0;
-            return (
-              <Pressable
-                key={game.id}
-                onPress={() => router.push({ pathname: '/binder', params: { game: game.id } })}
-                style={({ pressed }) => [
-                  styles.gameTile,
-                  { backgroundColor: game.surface, borderColor: game.border },
-                  pressed && styles.gameTilePressed,
-                ]}
-                accessibilityRole="button"
-                accessibilityLabel={`${game.label}, ${count} ${count === 1 ? 'carta' : 'carte'}`}
-              >
-                <View style={styles.gameBack}>
-                  <Image
-                    source={CARD_BACKS[game.id]}
-                    style={styles.gameBackImage}
-                    resizeMode="cover"
-                  />
-                </View>
-                <View style={[styles.gameMark, { backgroundColor: `${game.color}20` }]}>
-                  <Text style={[styles.gameSymbol, { color: game.color }]}>{game.symbol}</Text>
-                </View>
-                <Text style={styles.gameIndex}>0{index + 1}</Text>
-                <Text style={styles.gameName} numberOfLines={2}>{game.label}</Text>
-                <View style={styles.gameCountWrap}>
-                  <Text style={[styles.gameCount, { color: game.color }]}>{count}</Text>
-                  <Text style={styles.gameCountLabel}>{count === 1 ? 'carta' : 'carte'}</Text>
-                </View>
-                <Text style={[styles.chevron, { color: game.color }]}>↗</Text>
-              </Pressable>
-            );
+        <Text style={[type.heading, styles.sectionTitle]}>Raccoglitori</Text>
+        <View style={styles.grid}>
+          {GAMES.map((game) => {
+            const entry = stats.byGame.get(game.id)!;
+            return <BinderTile key={game.id} game={game} width={tileWidth} copies={entry.copies} recent={entry.recent} />;
           })}
         </View>
-
-        <Text style={styles.footerNote}>WonderBinder · tutto resta sul tuo dispositivo</Text>
       </ScrollView>
     </SafeAreaView>
   );
 }
 
+function BinderTile({ game, width, copies, recent }: { game: Game; width: number; copies: number; recent: BinderCard[] }) {
+  const artWidth = width * 0.42;
+  return (
+    <Pressable
+      onPress={() => router.push({ pathname: '/binder', params: { game: game.id } })}
+      style={({ pressed }) => [styles.tile, { width, backgroundColor: game.surface, borderColor: game.border }, pressed && styles.tilePressed]}
+      accessibilityRole="button"
+      accessibilityLabel={`${game.label}, ${copies} ${copies === 1 ? 'carta' : 'carte'}`}
+    >
+      <View style={[styles.tileGlow, { backgroundColor: game.color }]} />
+      <View style={styles.fan}>
+        {recent.length === 0 ? (
+          <GameEmblem game={game} width={artWidth} style={styles.fanCenter} />
+        ) : (
+          recent.slice(0, 3).reverse().map((card, index, list) => {
+            const offset = index - (list.length - 1) / 2;
+            return (
+              <CardArt
+                key={card.id}
+                uri={card.imageUri}
+                game={game}
+                width={artWidth}
+                style={[styles.fanCard, { transform: [{ translateX: offset * artWidth * 0.42 }, { rotate: `${offset * 9}deg` }] }]}
+              />
+            );
+          })
+        )}
+      </View>
+      <View style={styles.tileFooter}>
+        <Text style={styles.tileName} numberOfLines={1}>{game.label}</Text>
+        <View style={styles.tileCountRow}>
+          <Text style={[styles.tileCount, { color: game.color }]}>{copies}</Text>
+          <Text style={styles.tileCountLabel}>{copies === 1 ? 'carta' : 'carte'}</Text>
+        </View>
+      </View>
+    </Pressable>
+  );
+}
+
 const styles = StyleSheet.create({
-  safeArea: { flex: 1, backgroundColor: COLORS.background },
-  content: { flexGrow: 1, paddingHorizontal: 22, paddingTop: 16, paddingBottom: 22 },
-  header: { paddingBottom: 31, borderBottomWidth: 1, borderBottomColor: COLORS.border },
-  brandLine: { flexDirection: 'row', alignItems: 'center', gap: 13 },
-  logo: { width: 58, height: 58, borderRadius: 16, backgroundColor: '#302D37', alignItems: 'center', justifyContent: 'center', overflow: 'hidden' },
-  logoCardBack: { position: 'absolute', width: 29, height: 39, borderRadius: 6, borderWidth: 1, borderColor: '#D29B9166', backgroundColor: '#3D3334', transform: [{ rotate: '14deg' }, { translateX: 6 }, { translateY: 2 }] },
-  logoCardFront: { width: 29, height: 39, borderRadius: 6, borderWidth: 1, borderColor: '#B9A8D2', backgroundColor: '#393442', alignItems: 'center', justifyContent: 'center', transform: [{ rotate: '-9deg' }] },
-  logoLetter: { color: '#E2DFD8', fontSize: 17, fontWeight: '900', fontStyle: 'italic' },
-  logoSpark: { position: 'absolute', right: 3, top: 1, color: '#9ABBB2', fontSize: 6 },
-  brandCopy: { flex: 1 },
-  cardTraderButton: { width: 40, height: 40, borderRadius: 12, borderWidth: 1, borderColor: COLORS.border, backgroundColor: COLORS.surface, alignItems: 'center', justifyContent: 'center' },
-  cardTraderButtonPressed: { opacity: 0.78 },
-  cardTraderButtonText: { color: COLORS.text, fontSize: 11, fontWeight: '900' },
-  brandName: { color: COLORS.text, fontSize: 22, fontWeight: '900' },
-  brandCaption: { color: COLORS.muted, fontSize: 8, fontWeight: '800', letterSpacing: 1.4, marginTop: 4 },
-  totalCount: { color: COLORS.muted, fontSize: 9, marginTop: 14, marginLeft: 2 },
-  sectionHeading: { flexDirection: 'row', alignItems: 'flex-end', justifyContent: 'space-between', marginTop: 28, marginBottom: 14 },
-  eyebrow: { color: COLORS.muted, fontSize: 8, fontWeight: '800', letterSpacing: 1.5 },
-  title: { color: COLORS.text, fontSize: 24, fontWeight: '800', marginTop: 5 },
-  gameTotal: { color: '#77727E', fontSize: 12, fontWeight: '800', paddingBottom: 3 },
-  gameGrid: { flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'space-between', rowGap: 12 },
-  gameTile: { width: '47%', aspectRatio: 0.714, minWidth: 0, borderRadius: 16, borderWidth: 1, padding: 13, alignItems: 'flex-start', overflow: 'hidden' },
-  gameTilePressed: { opacity: 0.78, transform: [{ scale: 0.98 }] },
-  gameBack: { position: 'absolute', right: -10, bottom: -24, width: 88, height: 124, borderRadius: 10, borderWidth: 2, borderColor: '#D7D2C866', backgroundColor: '#25272D', transform: [{ rotate: '8deg' }], overflow: 'hidden' },
-  gameBackImage: { width: '100%', height: '100%' },
-  gameMark: { width: 40, height: 40, borderRadius: 12, alignItems: 'center', justifyContent: 'center' },
-  gameSymbol: { fontSize: 22, fontWeight: '700' },
-  gameIndex: { color: COLORS.muted, fontSize: 7, fontWeight: '800', letterSpacing: 1.1, marginTop: 11 },
-  gameName: { color: COLORS.text, fontSize: 13, lineHeight: 16, fontWeight: '800', marginTop: 3 },
-  gameCountWrap: { flexDirection: 'row', alignItems: 'baseline', gap: 4, marginTop: 'auto' },
-  gameCount: { fontSize: 18, fontWeight: '900' },
-  gameCountLabel: { color: COLORS.muted, fontSize: 8 },
-  chevron: { position: 'absolute', right: 12, top: 10, fontSize: 14, fontWeight: '800' },
-  footerNote: { color: '#77777B', fontSize: 8, textAlign: 'center', marginTop: 'auto', paddingTop: 27 },
+  safeArea: { flex: 1, backgroundColor: colors.background },
+  content: { paddingHorizontal: 20, paddingBottom: 32, width: '100%', maxWidth: 520, alignSelf: 'center' },
+  topBar: { flexDirection: 'row', alignItems: 'center', gap: 12, paddingTop: 8 },
+  logo: { width: 44, height: 44, borderRadius: radius.md, backgroundColor: colors.surface, alignItems: 'center', justifyContent: 'center', overflow: 'hidden' },
+  logoBack: { position: 'absolute', width: 20, height: 28, borderRadius: 4, backgroundColor: '#F2A28F55', transform: [{ rotate: '16deg' }, { translateX: 5 }] },
+  logoFront: { width: 20, height: 28, borderRadius: 4, backgroundColor: colors.accent, alignItems: 'center', justifyContent: 'center', transform: [{ rotate: '-8deg' }] },
+  logoLetter: { color: colors.accentInk, fontSize: 14, fontWeight: '900', fontStyle: 'italic' },
+  brand: { flex: 1, color: colors.text, fontSize: 20, fontWeight: '900', letterSpacing: -0.3 },
+  hero: { marginTop: 28, marginBottom: 30, padding: 20, borderRadius: radius.xl, backgroundColor: colors.surface, borderWidth: 1, borderColor: colors.border },
+  heroNumbers: { flexDirection: 'row', alignItems: 'baseline', gap: 8, marginTop: 6, marginBottom: 6 },
+  heroTotal: { color: colors.text, fontSize: 52, fontWeight: '900', letterSpacing: -1.5 },
+  heroUnit: { color: colors.textSecondary, fontSize: 18, fontWeight: '700' },
+  sectionTitle: { marginBottom: 14 },
+  grid: { flexDirection: 'row', flexWrap: 'wrap', gap: 12 },
+  tile: { borderRadius: radius.lg, borderWidth: 1, overflow: 'hidden', paddingBottom: 14 },
+  tilePressed: { opacity: 0.85, transform: [{ scale: 0.98 }] },
+  tileGlow: { position: 'absolute', top: -60, alignSelf: 'center', width: 160, height: 120, borderRadius: 80, opacity: 0.12 },
+  fan: { height: 150, alignItems: 'center', justifyContent: 'center', marginTop: 12 },
+  fanCenter: { transform: [{ rotate: '-4deg' }] },
+  fanCard: { position: 'absolute', borderWidth: 1, borderColor: '#00000055' },
+  tileFooter: { paddingHorizontal: 14, marginTop: 8 },
+  tileName: { color: colors.text, fontSize: 16, fontWeight: '800' },
+  tileCountRow: { flexDirection: 'row', alignItems: 'baseline', gap: 5, marginTop: 2 },
+  tileCount: { fontSize: 20, fontWeight: '900' },
+  tileCountLabel: { color: colors.textSecondary, fontSize: 13 },
 });

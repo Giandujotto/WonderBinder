@@ -27,29 +27,41 @@ npx eas-cli@latest build --platform android --profile production
 
 La prima esecuzione può chiedere di configurare/collegare il progetto EAS e le credenziali Android. Nessuna credenziale è inclusa nel repository.
 
-## Funzionalità della bozza
+## Funzionalità
 
-- Collezione locale su SQLite: aggiunta manuale, quantità, set, numero collezionista e condizione.
-- Home con marchio WonderBinder e conteggio totale; selezione del raccoglitore per gioco nell'ordine Magic, Yu-Gi-Oh!, One Piece e Pokémon, con conteggio carte per ciascuno.
-- Ogni gioco apre il proprio raccoglitore, con ricerca, filtri per rarità ed espansione e, per Magic, identità colore e tipo carta. Le carte si vedono in griglia compatta a quattro colonne (carta intera) o in elenco.
-- Inserimento manuale e scanner disponibili direttamente da ogni raccoglitore; il gioco selezionato viene mantenuto durante l'aggiunta.
-- Scatto e conservazione locale della foto della carta.
-- Struttura a provider per aggiungere cataloghi/valori di altri giochi.
-- Ricerca live nei cataloghi Scryfall (Magic), YGOPRODeck (Yu-Gi-Oh!) e OPTCG API (One Piece): seleziona la carta, poi un set reale e l'eventuale ristampa/versione; vengono mostrate le immagini catalogo e il numero/codice viene ricavato dalla stampa scelta.
+- Collezione locale su SQLite: nome italiano e inglese, set, numero, rarità, lingua della copia, quantità e condizione (M → PO).
+- Home con un raccoglitore per gioco (Magic, Yu-Gi-Oh!, One Piece, Pokémon): ogni riquadro mostra le ultime carte aggiunte.
+- Raccoglitore con ricerca (anche per nome inglese o numero), filtri per rarità, set, tipo e, per Magic, colore; vista griglia o elenco. Tocca per modificare, tieni premuto per rimuovere (la foto salvata viene cancellata).
+- Aggiunta carta: cerca per nome in italiano o inglese, poi scegli set e versione; in alternativa inserimento manuale. La foto scattata dal modulo torna al modulo senza perdere i dati.
 
-La fotocamera acquisisce e salva l'immagine, ma non identifica automaticamente la carta: il riconoscimento del nome dalla foto è un passo successivo. Pokémon mantiene l'inserimento manuale finché non viene scelto un catalogo autorizzato.
+## Cataloghi (gratuiti, senza chiavi)
 
-## API e prezzi
+| Gioco | Fonte | Lingue |
+|---|---|---|
+| Magic | [Scryfall](https://scryfall.com/docs/api) | italiano + inglese, ricerca live |
+| Yu-Gi-Oh! | indice notturno da [excavate-database-process](https://github.com/SantiagoRivera92/excavate-database-process) (MIT), immagini [YGOPRODeck](https://ygoprodeck.com/api-guide/) | italiano + inglese, ricerca offline |
+| Pokémon | [TCGdex](https://tcgdex.dev) | italiano + inglese, ricerca live |
+| One Piece | [OPTCG API](https://optcgapi.com) | inglese (non esiste un'edizione italiana) |
 
-- **Scryfall / Magic:** l'app cerca i nomi italiani (`lang:it`) dopo una breve pausa nella digitazione e memorizza localmente query e stampe per 24 ore; se non trova risultati italiani riprova senza filtro lingua. I prezzi non vengono richiesti all'utente durante l'inserimento della carta.
-- **YGOPRODeck / Yu-Gi-Oh!:** la ricerca usa l'API pubblica YGOPRODeck v7 in italiano (`language=it`); set, codici stampa e immagini provengono dal catalogo e le risposte sono memorizzate localmente per 24 ore. Su Android l'immagine selezionata viene scaricata nella memoria dell'app quando salvi la carta; sul web resta utilizzato l'URL del catalogo.
-- **OPTCG API / One Piece:** l'app usa le API pubbliche read-only di OPTCG API per caricare l'elenco dei set e i relativi dati, quindi filtra i risultati localmente. Set, numero, rarità, immagini e versioni parallele vengono memorizzati sul dispositivo per 24 ore; il database è basato sulle uscite inglesi e segue la copertura dichiarata dal provider. Le richieste ai set sono distanziate per limitare il carico sul servizio.
-- **Cardmarket e CardTrader:** non è attivo alcun collegamento diretto in questa versione. Prima di mostrare prezzi di questi marketplace occorre verificare accesso, condizioni d'uso e endpoint API disponibili per il proprio account/progetto. Non fare scraping del sito. Le credenziali private non devono essere inserite nell'app mobile: se richieste, vanno custodite su un backend.
-- I dati della collezione e le foto sono memorizzati sul dispositivo; non c'è sincronizzazione cloud. Per Pokémon e One Piece, set e numero restano manuali finché non viene collegato un catalogo autorizzato.
+Le risposte vengono memorizzate sul dispositivo per 24 ore.
+
+### Indice Yu-Gi-Oh!
+
+YGOPRODeck non ha i nomi italiani delle carte recenti, quindi l'app usa un indice compatto (circa 3 MB, 0,9 MB compresso) generato ogni notte da `.github/workflows/yugioh-index.yml` con `scripts/build-yugioh-index.mjs` e pubblicato sul branch `ygo-data`.
+
+- L'app lo scarica da `EXPO_PUBLIC_YGO_INDEX_URL` (vedi `src/catalog/config.ts`), lo salva in SQLite e lo aggiorna ogni 3 giorni.
+- **L'URL deve essere pubblico.** Con il repository privato `raw.githubusercontent.com` non è raggiungibile: pubblica il branch `ygo-data` in un repository pubblico (o su un altro host) e imposta l'URL in un file `.env`.
+- Finché l'indice non è disponibile la ricerca usa YGOPRODeck online (meno nomi italiani recenti).
+- Per generarlo a mano: `node scripts/build-yugioh-index.mjs` (scarica il dump, ~160 MB, e scrive `ygo-index.json`).
+
+### Prezzi (facoltativi)
+
+Con un token personale CardTrader (Impostazioni ⚙ nella home) i raccoglitori mostrano il prezzo minimo in vendita. Il token resta cifrato sul dispositivo. Non si fa scraping di marketplace.
 
 ## Verifiche
 
 ```bash
 npm run typecheck
+npm run lint
 npx expo-doctor
 ```

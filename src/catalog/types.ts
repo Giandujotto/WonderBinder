@@ -3,7 +3,12 @@ import type { GameId } from '../db/cards';
 export type CatalogCard = {
   game: GameId;
   externalId: string;
+  /** Name shown in the UI: Italian when available. */
   name: string;
+  nameEn?: string;
+  nameIt?: string;
+  /** Printed language of this printing, e.g. "it" or "en". */
+  language?: string;
   setName?: string;
   setId?: string;
   setCode?: string;
@@ -11,25 +16,27 @@ export type CatalogCard = {
   collectorNumber?: string;
   collectorNumberLabel?: string;
   imageUrl?: string;
+  /** Smaller image for result lists. Falls back to imageUrl. */
+  thumbnailUrl?: string;
   rarity?: string;
   colors?: string[];
   typeLine?: string;
   printsSearchUrl?: string;
   finishLabel?: string;
-  prices?: Record<string, number | null>;
 };
 
 export type CatalogPrinting = CatalogCard;
 
-/** Each game can supply its own catalog without changing the local binder model. */
+/** Each game supplies its own catalog without changing the local binder model. */
 export interface CardCatalogProvider {
   readonly game: GameId;
+  /** Stable id saved with each card, e.g. "scryfall". */
+  readonly source: string;
+  /** Name shown in the attribution line. */
+  readonly label: string;
+  readonly searchHint: string;
   search(query: string, signal?: AbortSignal): Promise<CatalogCard[]>;
   getPrintings(card: CatalogCard, signal?: AbortSignal): Promise<CatalogPrinting[]>;
-}
-
-/** Price sources are separate because catalog data and marketplace access differ. */
-export interface CardPriceProvider {
-  readonly name: string;
-  getPrice(card: CatalogCard, currency: string): Promise<number | null>;
+  /** Optional: fills in details (rarity, type, other-language name) for the chosen printing before saving. */
+  resolve?(printing: CatalogPrinting, signal?: AbortSignal): Promise<CatalogPrinting>;
 }

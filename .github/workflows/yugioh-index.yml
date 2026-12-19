@@ -1,0 +1,32 @@
+name: Yu-Gi-Oh! index
+
+# Rebuilds the compact Yu-Gi-Oh! search index every night and publishes it on the `ygo-data` branch.
+# The app downloads it from EXPO_PUBLIC_YGO_INDEX_URL (see src/catalog/config.ts).
+on:
+  schedule:
+    - cron: '30 5 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Build index
+        run: node scripts/build-yugioh-index.mjs https://github.com/SantiagoRivera92/excavate-database-process/releases/latest/download/datadump.json /tmp/ygo-index.json
+      - name: Publish to ygo-data branch
+        run: |
+          mkdir /tmp/publish && cd /tmp/publish
+          git init -q -b ygo-data
+          cp /tmp/ygo-index.json .
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add ygo-index.json
+          git commit -q -m "Yu-Gi-Oh! index $(date -u +%F)"
+          git push -f "https://x-access-token:${{ secrets.GITHUB_TOKEN }}@github.com/${{ github.repository }}.git" ygo-data

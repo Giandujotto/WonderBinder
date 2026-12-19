@@ -1,68 +1,51 @@
-import { useEffect, useState } from 'react';
-import { router } from 'expo-router';
-import { Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
+import { useCallback, useEffect, useState } from 'react';
+import { useSQLiteContext } from 'expo-sqlite';
+import { ActivityIndicator, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
-import {
-  deleteCardTraderToken,
-  getCardTraderToken,
-  saveCardTraderToken,
-  verifyCardTraderToken,
-} from '../catalog/cardtrader';
-import {
-  deleteApiTcgKey,
-  getApiTcgKey,
-  saveApiTcgKey,
-  verifyApiTcgKey,
-} from '../catalog/apitcg';
+import { deleteCardTraderToken, getCardTraderToken, saveCardTraderToken, verifyCardTraderToken } from '../catalog/cardtrader';
+import { getYugiohIndexStatus, refreshYugiohIndex } from '../catalog/yugiohIndex';
+import { ScreenHeader, SectionLabel } from '../components/ui';
+import { colors, radius, type } from '../theme';
 
-const COLORS = {
-  background: '#22242A',
-  surface: '#2C2F36',
-  border: '#3D4048',
-  text: '#E2DFD8',
-  muted: '#A5A39F',
-  accent: '#9ABBB2',
-  danger: '#D7A19A',
-};
+const SOURCES = [
+  { game: 'Magic', source: 'Scryfall', note: 'nomi italiani e inglesi, aggiornato' },
+  { game: 'Yu-Gi-Oh!', source: 'Indice notturno + YGOPRODeck', note: 'nomi italiani e inglesi, ricerca offline' },
+  { game: 'Pokémon', source: 'TCGdex', note: 'nomi italiani e inglesi, aggiornato' },
+  { game: 'One Piece', source: 'OPTCG API', note: 'solo inglese (non esiste edizione italiana)' },
+];
 
-export default function CardTraderScreen() {
+export default function SettingsScreen() {
+  const db = useSQLiteContext();
   const [token, setToken] = useState('');
   const [configured, setConfigured] = useState(false);
   const [busy, setBusy] = useState(false);
   const [status, setStatus] = useState('');
-  const [apiTcgKey, setApiTcgKey] = useState('');
-  const [apiTcgConfigured, setApiTcgConfigured] = useState(false);
-  const [apiTcgBusy, setApiTcgBusy] = useState(false);
-  const [apiTcgStatus, setApiTcgStatus] = useState('');
+  const [index, setIndex] = useState<{ cards: number; generatedAt: string | null } | null>(null);
+  const [indexBusy, setIndexBusy] = useState(false);
+  const [indexStatus, setIndexStatus] = useState('');
+
+  const loadIndexStatus = useCallback(() => getYugiohIndexStatus(db).then(setIndex).catch(() => setIndex(null)), [db]);
 
   useEffect(() => {
-    let active = true;
-    void Promise.all([getCardTraderToken(), getApiTcgKey()])
-      .then(([storedToken, storedKey]) => {
-        if (!active) return;
-        setConfigured(Boolean(storedToken));
-        setApiTcgConfigured(Boolean(storedKey));
-      })
-      .catch(() => {
-        if (active) setStatus('Impossibile leggere una o più chiavi salvate.');
-      });
-    return () => { active = false; };
-  }, []);
+    void getCardTraderToken().then((stored) => setConfigured(Boolean(stored))).catch(() => setStatus('Impossibile leggere il token salvato.'));
+    void loadIndexStatus();
+  }, [loadIndexStatus]);
 
-  const saveAndVerify = async () => {
+  const saveToken = async () => {
     setBusy(true);
-    setStatus('Salvataggio sul dispositivo...');
+    setStatus('Verifico il token…');
     try {
+      const result = await verifyCardTraderToken(token);
+      if (!result.ok) {
+        setStatus(result.message);
+        return;
+      }
       await saveCardTraderToken(token);
       setConfigured(true);
       setToken('');
-      setStatus('Token salvato. Verifico l’accesso a CardTrader...');
-      const result = await verifyCardTraderToken(token);
-      setStatus(result.ok
-        ? 'Token salvato e verificato. I prezzi vengono caricati nei raccoglitori.'
-        : `Token salvato, ma verifica non riuscita: ${result.message}`);
+      setStatus('Token verificato e salvato. I prezzi compaiono nei raccoglitori.');
     } catch {
-      setStatus('Salvataggio non riuscito. Controlla lo spazio sicuro del dispositivo e riprova.');
+      setStatus('Salvataggio non riuscito. Riprova.');
     } finally {
       setBusy(false);
     }
@@ -72,7 +55,6 @@ export default function CardTraderScreen() {
     setBusy(true);
     try {
       await deleteCardTraderToken();
-      setToken('');
       setConfigured(false);
       setStatus('Token rimosso dal dispositivo.');
     } catch {
@@ -82,64 +64,58 @@ export default function CardTraderScreen() {
     }
   };
 
-  const saveAndVerifyApiTcgKey = async () => {
-    setApiTcgBusy(true);
-    setApiTcgStatus('Salvataggio sul dispositivo...');
+  const updateIndex = async () => {
+    setIndexBusy(true);
+    setIndexStatus('Scarico l’indice…');
     try {
-      await saveApiTcgKey(apiTcgKey);
-      setApiTcgConfigured(true);
-      setApiTcgKey('');
-      setApiTcgStatus('Key salvata. Verifico l’accesso ad API TCG...');
-      const result = await verifyApiTcgKey(apiTcgKey);
-      setApiTcgStatus(result.ok
-        ? 'Key salvata e verificata. La userò per i cataloghi dei quattro giochi.'
-        : `Key salvata, ma verifica non riuscita: ${result.message}`);
-    } catch {
-      setApiTcgStatus('Salvataggio non riuscito. Controlla lo spazio sicuro del dispositivo e riprova.');
+      await refreshYugiohIndex(db);
+      await loadIndexStatus();
+      setIndexStatus('Indice aggiornato.');
+    } catch (error) {
+      setIndexStatus(`${error instanceof Error ? error.message : 'Download non riuscito.'} La ricerca usa YGOPRODeck online nel frattempo.`);
     } finally {
-      setApiTcgBusy(false);
-    }
-  };
-
-  const removeApiTcgKey = async () => {
-    setApiTcgBusy(true);
-    try {
-      await deleteApiTcgKey();
-      setApiTcgKey('');
-      setApiTcgConfigured(false);
-      setApiTcgStatus('Key API TCG rimossa dal dispositivo.');
-    } catch {
-      setApiTcgStatus('Non è stato possibile rimuovere la key API TCG.');
-    } finally {
-      setApiTcgBusy(false);
+      setIndexBusy(false);
     }
   };
 
   return (
     <SafeAreaView style={styles.safeArea} edges={['top', 'bottom']}>
       <ScrollView contentContainerStyle={styles.content} keyboardShouldPersistTaps="handled">
-        <View style={styles.header}>
-          <Pressable
-            onPress={() => router.back()}
-            style={({ pressed }) => [styles.backButton, pressed && styles.pressed]}
-            accessibilityRole="button"
-            accessibilityLabel="Torna indietro"
-          >
-            <Text style={styles.backText}>←</Text>
-          </Pressable>
-          <View>
-            <Text style={styles.eyebrow}>INTEGRAZIONI</Text>
-            <Text style={styles.title}>API e cataloghi</Text>
-          </View>
+        <ScreenHeader eyebrow="IMPOSTAZIONI" title="Cataloghi e prezzi" />
+
+        <SectionLabel>CATALOGHI · GRATUITI, SENZA CHIAVI</SectionLabel>
+        <View style={styles.panel}>
+          {SOURCES.map((item, i) => (
+            <View key={item.game} style={[styles.sourceRow, i > 0 && styles.divider]}>
+              <Text style={styles.sourceGame}>{item.game}</Text>
+              <View style={styles.sourceCopy}>
+                <Text style={styles.sourceName}>{item.source}</Text>
+                <Text style={type.caption}>{item.note}</Text>
+              </View>
+            </View>
+          ))}
         </View>
 
+        <SectionLabel style={styles.sectionGap}>INDICE YU-GI-OH!</SectionLabel>
+        <View style={styles.panel}>
+          <Text style={type.body}>
+            {index?.cards
+              ? `${index.cards.toLocaleString('it-IT')} carte sul dispositivo${index.generatedAt ? `, aggiornate al ${new Date(index.generatedAt).toLocaleDateString('it-IT')}` : ''}.`
+              : 'Indice non ancora scaricato: la ricerca usa YGOPRODeck online, che ha meno nomi italiani recenti.'}
+          </Text>
+          <Pressable onPress={() => void updateIndex()} disabled={indexBusy} style={({ pressed }) => [styles.secondaryButton, (pressed || indexBusy) && styles.pressed]}>
+            {indexBusy ? <ActivityIndicator color={colors.text} /> : <Text style={styles.secondaryButtonText}>Aggiorna indice</Text>}
+          </Pressable>
+          {indexStatus ? <Text style={styles.status}>{indexStatus}</Text> : null}
+        </View>
+
+        <SectionLabel style={styles.sectionGap}>PREZZI · CARDTRADER</SectionLabel>
         <View style={styles.panel}>
           <View style={styles.statusRow}>
-            <View style={[styles.statusDot, configured ? styles.statusOn : styles.statusOff]} />
-            <Text style={styles.statusText}>{configured ? 'Token configurato' : 'Token non configurato'}</Text>
+            <View style={[styles.dot, { backgroundColor: configured ? colors.success : colors.muted }]} />
+            <Text style={styles.statusLabel}>{configured ? 'Token configurato' : 'Token non configurato'}</Text>
           </View>
-
-          <Text style={styles.label}>Token Bearer</Text>
+          <Text style={type.caption}>Facoltativo. Con il tuo token personale CardTrader l’app mostra il prezzo minimo in vendita per ogni carta.</Text>
           <TextInput
             value={token}
             onChangeText={setToken}
@@ -147,100 +123,53 @@ export default function CardTraderScreen() {
             autoCapitalize="none"
             autoCorrect={false}
             editable={!busy}
-            placeholder={configured ? 'Token salvato su questo dispositivo' : 'Incolla il token personale'}
-            placeholderTextColor="#77777B"
+            placeholder={configured ? 'Incolla un nuovo token per sostituirlo' : 'Incolla il token personale'}
+            placeholderTextColor={colors.muted}
             style={styles.input}
           />
-
           <Pressable
-            onPress={() => void saveAndVerify()}
-            disabled={busy || token.trim().length === 0}
-            style={({ pressed }) => [styles.primaryButton, (busy || token.trim().length === 0) && styles.disabled, pressed && styles.pressed]}
+            onPress={() => void saveToken()}
+            disabled={busy || !token.trim()}
+            style={({ pressed }) => [styles.primaryButton, (busy || !token.trim()) && styles.disabled, pressed && styles.pressed]}
           >
-            <Text style={styles.primaryButtonText}>{busy ? 'Attendi...' : 'Verifica e salva'}</Text>
+            <Text style={styles.primaryButtonText}>{busy ? 'Attendi…' : 'Verifica e salva'}</Text>
           </Pressable>
-
           {configured && (
-            <Pressable
-              onPress={() => void removeToken()}
-              disabled={busy}
-              style={({ pressed }) => [styles.dangerButton, pressed && styles.pressed]}
-            >
+            <Pressable onPress={() => void removeToken()} disabled={busy} style={({ pressed }) => [styles.dangerButton, pressed && styles.pressed]}>
               <Text style={styles.dangerButtonText}>Rimuovi token</Text>
             </Pressable>
           )}
-
-          {status !== '' && <Text style={styles.statusMessage}>{status}</Text>}
+          {status ? <Text style={styles.status}>{status}</Text> : null}
         </View>
 
-        <View style={styles.panel}>
-          <View style={styles.statusRow}>
-            <View style={[styles.statusDot, apiTcgConfigured ? styles.statusOn : styles.statusOff]} />
-            <Text style={styles.statusText}>{apiTcgConfigured ? 'API TCG configurata' : 'API TCG non configurata'}</Text>
-          </View>
-
-          <Text style={styles.label}>API key API TCG</Text>
-          <TextInput
-            value={apiTcgKey}
-            onChangeText={setApiTcgKey}
-            secureTextEntry
-            autoCapitalize="none"
-            autoCorrect={false}
-            editable={!apiTcgBusy}
-            placeholder={apiTcgConfigured ? 'Key salvata su questo dispositivo' : 'Incolla la key API TCG'}
-            placeholderTextColor="#77777B"
-            style={styles.input}
-          />
-
-          <Pressable
-            onPress={() => void saveAndVerifyApiTcgKey()}
-            disabled={apiTcgBusy || apiTcgKey.trim().length === 0}
-            style={({ pressed }) => [styles.primaryButton, (apiTcgBusy || apiTcgKey.trim().length === 0) && styles.disabled, pressed && styles.pressed]}
-          >
-            <Text style={styles.primaryButtonText}>{apiTcgBusy ? 'Attendi...' : 'Verifica e salva key'}</Text>
-          </Pressable>
-
-          {apiTcgConfigured && (
-            <Pressable
-              onPress={() => void removeApiTcgKey()}
-              disabled={apiTcgBusy}
-              style={({ pressed }) => [styles.dangerButton, pressed && styles.pressed]}
-            >
-              <Text style={styles.dangerButtonText}>Rimuovi key API TCG</Text>
-            </Pressable>
-          )}
-
-          {apiTcgStatus !== '' && <Text style={styles.statusMessage}>{apiTcgStatus}</Text>}
-        </View>
-
-        <Text style={styles.notice}>Su Android entrambe le credenziali sono conservate cifrate nel SecureStore. Nel browser vengono salvate nel profilo locale del browser; non sono copiate nel database o nel codice sorgente.</Text>
+        <Text style={[type.caption, styles.notice]}>Su Android il token è cifrato nel SecureStore; nel browser resta nel profilo locale. La collezione non lascia mai il dispositivo.</Text>
       </ScrollView>
     </SafeAreaView>
   );
 }
 
 const styles = StyleSheet.create({
-  safeArea: { flex: 1, backgroundColor: COLORS.background },
-  content: { flexGrow: 1, paddingHorizontal: 22, paddingTop: 16, paddingBottom: 22 },
-  header: { flexDirection: 'row', alignItems: 'center', gap: 13, paddingBottom: 20, borderBottomWidth: 1, borderBottomColor: COLORS.border },
-  backButton: { width: 42, height: 42, borderRadius: 12, borderWidth: 1, borderColor: COLORS.border, backgroundColor: COLORS.surface, alignItems: 'center', justifyContent: 'center' },
-  backText: { color: COLORS.text, fontSize: 20, fontWeight: '800' },
-  eyebrow: { color: COLORS.muted, fontSize: 8, fontWeight: '800', letterSpacing: 1.5 },
-  title: { color: COLORS.text, fontSize: 24, fontWeight: '800', marginTop: 4 },
-  panel: { marginTop: 24, borderRadius: 8, borderWidth: 1, borderColor: COLORS.border, backgroundColor: COLORS.surface, padding: 16 },
-  statusRow: { flexDirection: 'row', alignItems: 'center', gap: 8, marginBottom: 20 },
-  statusDot: { width: 8, height: 8, borderRadius: 4 },
-  statusOn: { backgroundColor: COLORS.accent },
-  statusOff: { backgroundColor: COLORS.muted },
-  statusText: { color: COLORS.text, fontSize: 13, fontWeight: '700' },
-  label: { color: COLORS.muted, fontSize: 10, fontWeight: '800', marginBottom: 8 },
-  input: { height: 48, borderRadius: 8, borderWidth: 1, borderColor: COLORS.border, backgroundColor: COLORS.background, color: COLORS.text, paddingHorizontal: 13, fontSize: 13 },
-  primaryButton: { height: 48, borderRadius: 8, backgroundColor: COLORS.accent, alignItems: 'center', justifyContent: 'center', marginTop: 12 },
-  primaryButtonText: { color: '#1F2927', fontSize: 13, fontWeight: '900' },
-  dangerButton: { height: 44, borderRadius: 8, borderWidth: 1, borderColor: COLORS.danger, alignItems: 'center', justifyContent: 'center', marginTop: 10 },
-  dangerButtonText: { color: COLORS.danger, fontSize: 12, fontWeight: '800' },
+  safeArea: { flex: 1, backgroundColor: colors.background },
+  content: { paddingHorizontal: 20, paddingBottom: 32, width: '100%', maxWidth: 620, alignSelf: 'center' },
+  sectionGap: { marginTop: 26 },
+  panel: { padding: 16, gap: 12, borderRadius: radius.lg, borderWidth: 1, borderColor: colors.border, backgroundColor: colors.surface },
+  sourceRow: { flexDirection: 'row', gap: 12, alignItems: 'flex-start' },
+  divider: { borderTopWidth: 1, borderTopColor: colors.border, paddingTop: 12 },
+  sourceGame: { color: colors.text, fontSize: 14, fontWeight: '800', width: 86 },
+  sourceCopy: { flex: 1, gap: 2 },
+  sourceName: { color: colors.textSecondary, fontSize: 14, fontWeight: '700' },
+  statusRow: { flexDirection: 'row', alignItems: 'center', gap: 8 },
+  dot: { width: 9, height: 9, borderRadius: 5 },
+  statusLabel: { color: colors.text, fontSize: 15, fontWeight: '800' },
+  input: { minHeight: 50, borderRadius: radius.sm, borderWidth: 1, borderColor: colors.border, backgroundColor: colors.background, color: colors.text, paddingHorizontal: 14, fontSize: 15 },
+  primaryButton: { minHeight: 50, borderRadius: radius.sm, backgroundColor: colors.accent, alignItems: 'center', justifyContent: 'center' },
+  primaryButtonText: { color: colors.accentInk, fontSize: 15, fontWeight: '900' },
+  secondaryButton: { minHeight: 46, borderRadius: radius.sm, borderWidth: 1, borderColor: colors.borderStrong, alignItems: 'center', justifyContent: 'center' },
+  secondaryButtonText: { color: colors.text, fontSize: 14, fontWeight: '800' },
+  dangerButton: { minHeight: 46, borderRadius: radius.sm, borderWidth: 1, borderColor: colors.danger, alignItems: 'center', justifyContent: 'center' },
+  dangerButtonText: { color: colors.danger, fontSize: 14, fontWeight: '800' },
   disabled: { opacity: 0.45 },
-  pressed: { opacity: 0.78 },
-  statusMessage: { color: COLORS.muted, fontSize: 12, lineHeight: 18, marginTop: 14 },
-  notice: { color: '#77777B', fontSize: 9, lineHeight: 15, marginTop: 16 },
+  pressed: { opacity: 0.7 },
+  status: { ...type.caption, color: colors.textSecondary },
+  notice: { marginTop: 18 },
 });

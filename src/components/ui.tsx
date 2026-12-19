@@ -1,0 +1,92 @@
+import type { ReactNode } from 'react';
+import { Image, Pressable, StyleSheet, Text, View, type StyleProp, type ViewStyle } from 'react-native';
+import { router } from 'expo-router';
+import type { Game } from '../db/cards';
+import { CARD_RATIO, colors, radius, type } from '../theme';
+
+export function ScreenHeader({ eyebrow, title, right, onBack }: { eyebrow?: string; title: string; right?: ReactNode; onBack?: () => void }) {
+  return (
+    <View style={styles.header}>
+      <IconButton label="‹" accessibilityLabel="Torna indietro" onPress={onBack ?? (() => (router.canGoBack() ? router.back() : router.replace('/')))} large />
+      <View style={styles.headerCopy}>
+        {eyebrow ? <Text style={type.eyebrow}>{eyebrow}</Text> : null}
+        <Text style={styles.headerTitle} numberOfLines={1}>{title}</Text>
+      </View>
+      {right}
+    </View>
+  );
+}
+
+export function IconButton({ label, onPress, accessibilityLabel, large, tint }: { label: string; onPress: () => void; accessibilityLabel: string; large?: boolean; tint?: string }) {
+  return (
+    <Pressable
+      onPress={onPress}
+      accessibilityRole="button"
+      accessibilityLabel={accessibilityLabel}
+      hitSlop={6}
+      style={({ pressed }) => [styles.iconButton, pressed && styles.pressed]}
+    >
+      <Text style={[styles.iconButtonText, large && styles.iconButtonTextLarge, tint ? { color: tint } : null]}>{label}</Text>
+    </Pressable>
+  );
+}
+
+export function Chip({ label, active, onPress, color = colors.accent }: { label: string; active: boolean; onPress: () => void; color?: string }) {
+  return (
+    <Pressable
+      onPress={onPress}
+      accessibilityRole="button"
+      accessibilityState={{ selected: active }}
+      style={({ pressed }) => [styles.chip, active && { backgroundColor: `${color}22`, borderColor: color }, pressed && styles.pressed]}
+    >
+      <Text style={[styles.chipText, active && { color }]}>{label}</Text>
+    </Pressable>
+  );
+}
+
+/** Original stand-in artwork for a game: a framed "card back" in the game's colours. */
+export function GameEmblem({ game, width, style }: { game: Game; width: number; style?: StyleProp<ViewStyle> }) {
+  const height = Math.round(width / CARD_RATIO);
+  return (
+    <View style={[styles.emblem, { width, height, backgroundColor: game.surface, borderColor: `${game.color}66` }, style]}>
+      <View style={[styles.emblemInner, { borderColor: `${game.color}33` }]}>
+        <View style={[styles.emblemRing, { width: width * 0.52, height: width * 0.52, borderRadius: width, borderColor: `${game.color}55`, backgroundColor: `${game.color}14` }]}>
+          <Text style={{ color: game.color, fontSize: width * 0.26, fontWeight: '800' }}>{game.symbol}</Text>
+        </View>
+        <Text style={[styles.emblemLabel, { color: `${game.color}CC`, fontSize: Math.max(8, width * 0.09) }]}>{game.shortLabel}</Text>
+      </View>
+    </View>
+  );
+}
+
+/** Card artwork with the game emblem as fallback, always at real card proportions. */
+export function CardArt({ uri, game, width, style }: { uri: string | null | undefined; game: Game; width: number; style?: StyleProp<ViewStyle> }) {
+  if (!uri) return <GameEmblem game={game} width={width} style={style} />;
+  return (
+    <View style={[styles.art, { width, height: Math.round(width / CARD_RATIO), backgroundColor: game.surface }, style]}>
+      <Image source={{ uri }} style={StyleSheet.absoluteFill} resizeMode="cover" />
+    </View>
+  );
+}
+
+export function SectionLabel({ children, style }: { children: ReactNode; style?: StyleProp<ViewStyle> }) {
+  return <View style={[styles.sectionLabel, style]}><Text style={type.eyebrow}>{children}</Text></View>;
+}
+
+const styles = StyleSheet.create({
+  header: { flexDirection: 'row', alignItems: 'center', gap: 12, paddingTop: 8, paddingBottom: 18 },
+  headerCopy: { flex: 1, minWidth: 0 },
+  headerTitle: { ...type.heading, marginTop: 2 },
+  iconButton: { width: 44, height: 44, borderRadius: radius.md, backgroundColor: colors.surface, borderWidth: 1, borderColor: colors.border, alignItems: 'center', justifyContent: 'center' },
+  iconButtonText: { color: colors.text, fontSize: 18, fontWeight: '700' },
+  iconButtonTextLarge: { fontSize: 30, lineHeight: 32, marginTop: -3 },
+  pressed: { opacity: 0.7 },
+  chip: { minHeight: 36, paddingHorizontal: 14, borderRadius: 999, borderWidth: 1, borderColor: colors.border, backgroundColor: colors.surface, alignItems: 'center', justifyContent: 'center' },
+  chipText: { color: colors.textSecondary, fontSize: 13, fontWeight: '700' },
+  emblem: { borderRadius: 10, borderWidth: 1.5, padding: 5, overflow: 'hidden' },
+  emblemInner: { flex: 1, borderRadius: 7, borderWidth: 1, alignItems: 'center', justifyContent: 'center', gap: 6 },
+  emblemRing: { borderWidth: 1, alignItems: 'center', justifyContent: 'center' },
+  emblemLabel: { fontWeight: '900', letterSpacing: 1.5 },
+  art: { borderRadius: 8, overflow: 'hidden' },
+  sectionLabel: { marginBottom: 10 },
+});

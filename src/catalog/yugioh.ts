@@ -1,123 +1,124 @@
+import type { SQLiteDatabase } from 'expo-sqlite';
+import { cached, normalizeText, rankByName } from './cache';
 import type { CardCatalogProvider, CatalogCard, CatalogPrinting } from './types';
-import Storage from 'expo-sqlite/kv-store';
+import { ensureYugiohIndex, getYugiohIndexPrints, searchYugiohIndex } from './yugiohIndex';
 
-const API_ROOT = 'https://db.ygoprodeck.com/api/v7';
-const CACHE_DURATION = 24 * 60 * 60 * 1000;
-const searchCache = new Map<string, { expiresAt: number; cards: CatalogCard[] }>();
-const printingCache = new Map<string, { expiresAt: number; cards: CatalogPrinting[] }>();
+/** Card images come from YGOPRODeck (English artwork, addressed by Konami passcode). */
+const IMAGE_ROOT = 'https://images.ygoprodeck.com/images';
+const LIVE_API = 'https://db.ygoprodeck.com/api/v7/cardinfo.php';
 
-type YgoProDeckCard = {
+function images(id: string) {
+  if (!/^\d+$/.test(id)) return {};
+  return { imageUrl: `${IMAGE_ROOT}/cards/${id}.jpg`, thumbnailUrl: `${IMAGE_ROOT}/cards_small/${id}.jpg` };
+}
+
+// --- Live fallback (YGOPRODeck), used only until the local index is available ----------------
+
+type LiveCard = {
   id: number;
   name: string;
   type?: string;
   race?: string;
-  card_images?: Array<{ image_url?: string; image_url_small?: string }>;
-  card_sets?: Array<{
-    set_name?: string;
-    set_code?: string;
-    set_rarity?: string;
-    set_rarity_code?: string;
-  }>;
+  card_sets?: { set_name?: string; set_code?: string; set_rarity?: string }[];
 };
 
-type YgoProDeckResponse = { data?: YgoProDeckCard[]; error?: string };
+async function liveSearch(query: string, language: 'it' | 'en', signal?: AbortSignal): Promise<LiveCard[]> {
+  const params = new URLSearchParams({ fname: query, num: '20', offset: '0' });
+  if (language === 'it') params.set('language', 'it');
+  const response = await fetch(`${LIVE_API}?${params.toString()}`, { headers: { Accept: 'application/json' }, signal });
+  if (response.status === 400 || response.status === 404) return []; // "No card matching your query".
+  if (!response.ok) throw new Error(`YGOPRODeck non disponibile (${response.status}).`);
+  return ((await response.json()) as { data?: LiveCard[] }).data ?? [];
+}
 
-function mapCard(card: YgoProDeckCard): CatalogCard {
-  const firstImage = card.card_images?.[0];
+const liveSets = new Map<string, LiveCard['card_sets']>();
+
+async function liveCards(query: string, signal?: AbortSignal): Promise<CatalogCard[]> {
+  const [italian, english] = await Promise.all([liveSearch(query, 'it', signal), liveSearch(query, 'en', signal)]);
+  const byId = new Map<string, CatalogCard>();
+  for (const card of english) {
+    liveSets.set(String(card.id), card.card_sets);
+    byId.set(String(card.id), {
+      game: 'yugioh',
+      externalId: String(card.id),
+      name: card.name,
+      nameEn: card.name,
+      typeLine: [card.race, card.type].filter(Boolean).join(' / ') || undefined,
+      ...images(String(card.id)),
+    });
+  }
+  for (const card of italian) {
+    const existing = byId.get(String(card.id));
+    if (existing) Object.assign(existing, { name: card.name, nameIt: card.name });
+    else byId.set(String(card.id), { game: 'yugioh', externalId: String(card.id), name: card.name, nameIt: card.name, ...images(String(card.id)) });
+  }
+  return [...byId.values()];
+}
+
+// --- Provider ------------------------------------------------------------------------------
+
+/** Yu-Gi-Oh! via the nightly local index (English + Italian names), with a live fallback. */
+export function createYugiohProvider(db: SQLiteDatabase): CardCatalogProvider {
   return {
     game: 'yugioh',
-    externalId: String(card.id),
-    name: card.name,
-    typeLine: [card.type, card.race].filter(Boolean).join(' · ') || undefined,
-    imageUrl: firstImage?.image_url ?? firstImage?.image_url_small,
+    source: 'ygo-index',
+    label: 'Yu-Gi-Oh! card dump (MIT) · immagini YGOPRODeck',
+    searchHint: 'Nome in italiano o inglese, es. Mago Nero o Dark Magician',
+    async search(query, signal) {
+      const trimmed = query.trim();
+      if (await ensureYugiohIndex(db)) {
+        const rows = await searchYugiohIndex(db, trimmed);
+        return rows.map((row) => ({
+          game: 'yugioh' as const,
+          externalId: row.id,
+          name: row.nameIt ?? row.nameEn,
+          nameEn: row.nameEn,
+          nameIt: row.nameIt ?? undefined,
+          typeLine: row.typeLine ?? undefined,
+          ...images(row.id),
+        }));
+      }
+      return cached(`ygoprodeck:search:${normalizeText(trimmed)}`, async () => rankByName(await liveCards(trimmed, signal), trimmed).slice(0, 20));
+    },
+    async getPrintings(card) {
+      const prints = (await getYugiohIndexPrints(db, card.externalId).catch(() => [])).map((print) => ({
+        setName: print.setName,
+        setNumber: print.setNumber,
+        rarity: print.rarity,
+        language: print.language,
+        released: print.released,
+      }));
+      const source = prints.length
+        ? prints
+        : (liveSets.get(card.externalId) ?? []).map((set) => ({
+            setName: set.set_name ?? '',
+            setNumber: set.set_code ?? '',
+            rarity: set.set_rarity ?? '',
+            language: 'en' as const,
+            released: '',
+          }));
+      const printings: CatalogPrinting[] = source
+        .filter((print) => print.setName)
+        .map((print) => ({
+          ...card,
+          externalId: `${card.externalId}:${print.setNumber}:${print.rarity}`,
+          language: print.language,
+          name: print.language === 'en' ? card.nameEn ?? card.name : card.nameIt ?? card.name,
+          setName: print.setName,
+          setId: print.setName,
+          setCode: print.setNumber.split('-')[0],
+          setReleasedAt: print.released || undefined,
+          collectorNumber: print.setNumber,
+          collectorNumberLabel: print.setNumber,
+          rarity: print.rarity || undefined,
+          finishLabel: [print.rarity, print.language.toUpperCase()].filter(Boolean).join(' · '),
+        }));
+      return printings.length ? printings : [card];
+    },
   };
 }
 
-async function requestJson(url: string, signal?: AbortSignal): Promise<YgoProDeckResponse> {
-  const response = await fetch(url, { headers: { Accept: 'application/json' }, signal });
-  if (response.status === 400 || response.status === 404) return { data: [] };
-  if (!response.ok) throw new Error(`YGOPRODeck request failed (${response.status})`);
-  return response.json() as Promise<YgoProDeckResponse>;
+/** Konami passcode of a saved printing id ("46986414:LOB-EN005:Ultra Rare" → "46986414"). */
+export function yugiohPasscode(externalId: string) {
+  return externalId.split(':')[0];
 }
-
-async function readCache<T>(key: string) {
-  try {
-    const stored = await Storage.getItem(key);
-    if (!stored) return null;
-    const cached = JSON.parse(stored) as { expiresAt: number; cards: T[] };
-    if (cached.expiresAt > Date.now() && Array.isArray(cached.cards)) return cached;
-  } catch {
-    // An unavailable or malformed cache must not prevent a fresh request.
-  }
-  return null;
-}
-
-export const yugiohProvider: CardCatalogProvider = {
-  game: 'yugioh',
-  async search(query: string, signal?: AbortSignal): Promise<CatalogCard[]> {
-    const trimmedQuery = query.trim();
-    if (trimmedQuery.length < 2) return [];
-    const cacheKey = `it:${trimmedQuery.toLocaleLowerCase()}`;
-    const cached = searchCache.get(cacheKey) ?? await readCache<CatalogCard>(`ygoprodeck-search:${cacheKey}`);
-    if (cached && cached.expiresAt > Date.now()) {
-      searchCache.set(cacheKey, cached);
-      return cached.cards;
-    }
-
-    const payload = await requestJson(
-      `${API_ROOT}/cardinfo.php?fname=${encodeURIComponent(trimmedQuery)}&language=it&num=12&offset=0`,
-      signal,
-    );
-    const cards = (payload.data ?? []).map(mapCard);
-    const cacheEntry = { expiresAt: Date.now() + CACHE_DURATION, cards };
-    searchCache.set(cacheKey, cacheEntry);
-    try {
-      await Storage.setItem(`ygoprodeck-search:${cacheKey}`, JSON.stringify(cacheEntry));
-    } catch {
-      // The in-memory result remains available for this session.
-    }
-    return cards;
-  },
-  async getPrintings(card: CatalogCard, signal?: AbortSignal): Promise<CatalogPrinting[]> {
-    const printingCacheKey = `it:${card.externalId}`;
-    const cached = printingCache.get(printingCacheKey) ?? await readCache<CatalogPrinting>(`ygoprodeck-printings:${printingCacheKey}`);
-    if (cached && cached.expiresAt > Date.now()) {
-      printingCache.set(printingCacheKey, cached);
-      return cached.cards;
-    }
-
-    const payload = await requestJson(`${API_ROOT}/cardinfo.php?id=${encodeURIComponent(card.externalId)}&language=it`, signal);
-    const sourceCard = payload.data?.[0];
-    if (!sourceCard) return [card];
-
-    const images = sourceCard.card_images ?? [];
-    const sets = sourceCard.card_sets ?? [];
-    const printings: CatalogPrinting[] = sets.map((set, index) => {
-      const setCode = set.set_code ?? '';
-      const match = setCode.match(/(?:^|[-_])([A-Z]{2}\d{1,4})$/i);
-      return {
-        game: 'yugioh',
-        externalId: `${card.externalId}:${index}:${setCode}`,
-        name: sourceCard.name,
-        typeLine: [sourceCard.type, sourceCard.race].filter(Boolean).join(' · ') || undefined,
-        setId: set.set_name,
-        setName: set.set_name,
-        setCode,
-        collectorNumber: match?.[1] ?? setCode,
-        collectorNumberLabel: setCode || undefined,
-        imageUrl: images[0]?.image_url ?? images[0]?.image_url_small ?? card.imageUrl,
-        finishLabel: [set.set_rarity, set.set_rarity_code].filter(Boolean).join(' · ') || undefined,
-        rarity: set.set_rarity,
-      };
-    });
-    const resolvedPrintings = printings.length ? printings : [{ ...card, externalId: `${card.externalId}:default` }];
-    const cacheEntry = { expiresAt: Date.now() + CACHE_DURATION, cards: resolvedPrintings };
-    printingCache.set(printingCacheKey, cacheEntry);
-    try {
-      await Storage.setItem(`ygoprodeck-printings:${printingCacheKey}`, JSON.stringify(cacheEntry));
-    } catch {
-      // The in-memory result remains available for this session.
-    }
-    return resolvedPrintings;
-  },
-};

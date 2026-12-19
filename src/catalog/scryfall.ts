@@ -1,161 +1,131 @@
-import type { CardCatalogProvider, CatalogCard, CatalogPrinting } from './types';
 import { Platform } from 'react-native';
-import Storage from 'expo-sqlite/kv-store';
+import { cached, normalizeText, rankByName } from './cache';
+import type { CardCatalogProvider, CatalogCard, CatalogPrinting } from './types';
 
 const API_ROOT = 'https://api.scryfall.com';
 
 type ScryfallCard = {
   id: string;
+  oracle_id?: string;
+  lang: string;
   name: string;
   printed_name?: string;
   printed_type_line?: string;
+  type_line?: string;
   set_name?: string;
   set_id?: string;
   set?: string;
   released_at?: string;
   collector_number?: string;
-  prints_search_uri?: string;
   image_uris?: { normal?: string; small?: string };
-  card_faces?: Array<{ image_uris?: { normal?: string; small?: string } }>;
+  card_faces?: { image_uris?: { normal?: string; small?: string } }[];
   rarity?: string;
   color_identity?: string[];
-  type_line?: string;
   finishes?: string[];
   frame_effects?: string[];
   promo_types?: string[];
-  prices?: { eur?: string | null; eur_foil?: string | null; usd?: string | null; usd_foil?: string | null };
 };
 
-const CACHE_DURATION = 24 * 60 * 60 * 1000;
-const searchCache = new Map<string, { expiresAt: number; cards: CatalogCard[] }>();
-const printingCache = new Map<string, { expiresAt: number; cards: CatalogPrinting[] }>();
+type SearchPage = { data?: ScryfallCard[]; has_more?: boolean; next_page?: string };
 
-function mapScryfallCard(card: ScryfallCard): CatalogCard {
+const RARITIES: Record<string, string> = {
+  common: 'Comune',
+  uncommon: 'Non comune',
+  rare: 'Rara',
+  mythic: 'Rara mitica',
+  special: 'Speciale',
+  bonus: 'Bonus',
+};
+
+const FINISHES: Record<string, string> = { nonfoil: 'Normale', foil: 'Foil', etched: 'Etched' };
+
+let lastRequestAt = 0;
+
+/** Scryfall asks for 50–100 ms between requests and an identifying User-Agent. */
+async function requestJson(url: string, signal?: AbortSignal): Promise<SearchPage | null> {
+  const wait = Math.max(0, 100 - (Date.now() - lastRequestAt));
+  if (wait) await new Promise((resolve) => setTimeout(resolve, wait));
+  lastRequestAt = Date.now();
+  const headers: Record<string, string> = { Accept: 'application/json' };
+  if (Platform.OS !== 'web') headers['User-Agent'] = 'WonderBinder/1.0 (card collection app)';
+  const response = await fetch(url, { headers, signal });
+  if (response.status === 404) return null; // Scryfall answers 404 when a search has no results.
+  if (!response.ok) throw new Error(`Scryfall non disponibile (${response.status}).`);
+  return response.json() as Promise<SearchPage>;
+}
+
+function searchUrl(query: string, unique: 'cards' | 'prints') {
+  const params = new URLSearchParams({ q: query, unique, order: 'released', dir: 'desc' });
+  return `${API_ROOT}/cards/search?${params.toString()}`;
+}
+
+function mapCard(card: ScryfallCard): CatalogCard {
   const image = card.image_uris ?? card.card_faces?.[0]?.image_uris;
-  const finishLabel = [...(card.frame_effects ?? []), ...(card.promo_types ?? []), ...(card.finishes ?? [])]
-    .filter((value, index, values) => values.indexOf(value) === index)
-    .join(' · ');
+  const finishes = (card.finishes ?? []).map((finish) => FINISHES[finish] ?? finish).join('/');
+  const special = (card.frame_effects ?? []).some((effect) => ['showcase', 'extendedart', 'borderless', 'etched'].includes(effect))
+    ? 'Variante'
+    : undefined;
+  const finish = [card.lang.toUpperCase(), finishes, special].filter(Boolean).join(' · ');
+  const italian = card.lang === 'it' ? card.printed_name ?? undefined : undefined;
   return {
     game: 'magic',
     externalId: card.id,
-    name: card.printed_name ?? card.name,
+    name: italian ?? card.name,
+    nameEn: card.name,
+    nameIt: italian,
+    language: card.lang,
     setName: card.set_name,
     setId: card.set_id,
-    setCode: card.set,
+    setCode: card.set?.toUpperCase(),
     setReleasedAt: card.released_at,
     collectorNumber: card.collector_number,
     imageUrl: image?.normal ?? image?.small,
-    rarity: card.rarity,
+    thumbnailUrl: image?.small ?? image?.normal,
+    rarity: card.rarity ? RARITIES[card.rarity] ?? card.rarity : undefined,
     colors: card.color_identity,
-    typeLine: card.printed_type_line ?? card.type_line,
-    printsSearchUrl: card.prints_search_uri,
-    finishLabel: finishLabel || undefined,
-    prices: {
-      eur: card.prices?.eur == null ? null : Number(card.prices.eur),
-      eurFoil: card.prices?.eur_foil == null ? null : Number(card.prices.eur_foil),
-      usd: card.prices?.usd == null ? null : Number(card.prices.usd),
-      usdFoil: card.prices?.usd_foil == null ? null : Number(card.prices.usd_foil),
-    },
+    typeLine: (card.lang === 'it' ? card.printed_type_line : undefined) ?? card.type_line,
+    printsSearchUrl: card.oracle_id,
+    finishLabel: finish || undefined,
   };
 }
 
-async function requestJson(url: string, signal?: AbortSignal) {
-  const headers: Record<string, string> = { Accept: 'application/json' };
-  // Browsers manage User-Agent themselves; native clients should identify the app.
-  if (Platform.OS !== 'web') headers['User-Agent'] = 'WonderBinder/0.1.0 (mobile card collection app)';
-  const response = await fetch(url, { headers, signal });
-  if (!response.ok) {
-    if (response.status === 404) return null;
-    throw new Error(`Scryfall request failed (${response.status})`);
-  }
-  return response.json();
-}
-
-async function readPersistentCache(key: string) {
-  try {
-    const stored = await Storage.getItem(`scryfall-search:${key}`);
-    if (!stored) return null;
-    const cached = JSON.parse(stored) as { expiresAt: number; cards: CatalogCard[] };
-    if (cached.expiresAt > Date.now() && Array.isArray(cached.cards)) return cached;
-  } catch {
-    // A stale or unavailable cache must not prevent a fresh catalog request.
-  }
-  return null;
-}
-
-/** Public Magic catalog adapter with a per-session 24-hour query cache. */
+/** Magic via Scryfall: searches Italian and English names together and merges them per card. */
 export const scryfallProvider: CardCatalogProvider = {
   game: 'magic',
-  async search(query: string, signal?: AbortSignal): Promise<CatalogCard[]> {
-    const trimmedQuery = query.trim();
-    if (!trimmedQuery) return [];
-    const cacheKey = `it:${trimmedQuery.toLocaleLowerCase()}`;
-    const cached = searchCache.get(cacheKey) ?? await readPersistentCache(cacheKey);
-    if (cached && cached.expiresAt > Date.now()) return cached.cards;
-
-    const payload = await requestJson(
-      `${API_ROOT}/cards/search?q=${encodeURIComponent(`lang:it ${trimmedQuery}`)}&unique=cards`,
-      signal,
-    ) as { data?: ScryfallCard[] } | null;
-    let cards = (payload?.data ?? []).map(mapScryfallCard);
-    if (!cards.length) {
-      const fallback = await requestJson(
-        `${API_ROOT}/cards/search?q=${encodeURIComponent(trimmedQuery)}&unique=cards`,
-        signal,
-      ) as { data?: ScryfallCard[] } | null;
-      cards = (fallback?.data ?? []).map(mapScryfallCard);
-    }
-    const cacheEntry = { expiresAt: Date.now() + CACHE_DURATION, cards };
-    searchCache.set(cacheKey, cacheEntry);
-    try {
-      await Storage.setItem(`scryfall-search:${cacheKey}`, JSON.stringify(cacheEntry));
-    } catch {
-      // The app still uses the just-fetched cards if device storage is unavailable.
-    }
-    return cards;
-  },
-  async getPrintings(card: CatalogCard, signal?: AbortSignal): Promise<CatalogPrinting[]> {
-    if (!card.printsSearchUrl) return [card];
-    const cacheKey = `it:${card.printsSearchUrl}`;
-    const cached = printingCache.get(cacheKey);
-    if (cached && cached.expiresAt > Date.now()) return cached.cards;
-
-    try {
-      const stored = await Storage.getItem(`scryfall-printings:${encodeURIComponent(cacheKey)}`);
-      if (stored) {
-        const persistent = JSON.parse(stored) as { expiresAt: number; cards: CatalogPrinting[] };
-        if (persistent.expiresAt > Date.now() && Array.isArray(persistent.cards)) {
-          printingCache.set(cacheKey, persistent);
-          return persistent.cards;
-        }
+  source: 'scryfall',
+  label: 'Scryfall',
+  searchHint: 'Nome in italiano o inglese, es. Fulmine o Lightning Bolt',
+  search(query, signal) {
+    const trimmed = query.trim();
+    return cached(`scryfall:search:v2:${normalizeText(trimmed)}`, async () => {
+      const [italian, english] = await Promise.all([
+        requestJson(searchUrl(`lang:it ${trimmed}`, 'cards'), signal),
+        requestJson(searchUrl(trimmed, 'cards'), signal),
+      ]);
+      const byOracle = new Map<string, CatalogCard>();
+      for (const card of [...(italian?.data ?? []), ...(english?.data ?? [])]) {
+        const mapped = mapCard(card);
+        const key = card.oracle_id ?? card.id;
+        const existing = byOracle.get(key);
+        if (!existing) byOracle.set(key, mapped);
+        else if (!existing.nameIt && mapped.nameIt) existing.nameIt = mapped.nameIt;
       }
-    } catch {
-      // An unavailable or malformed cache must not prevent a fresh request.
-    }
-
-    const printings: CatalogPrinting[] = [];
-    const italianPrintingsUrl = new URL(card.printsSearchUrl);
-    const existingQuery = italianPrintingsUrl.searchParams.get('q');
-    italianPrintingsUrl.searchParams.set('q', `${existingQuery ?? ''} lang:it`.trim());
-    let pageUrl: string | undefined = italianPrintingsUrl.toString();
-    while (pageUrl) {
-      const payload = await requestJson(pageUrl, signal) as {
-        data?: ScryfallCard[];
-        has_more?: boolean;
-        next_page?: string;
-      } | null;
-      printings.push(...(payload?.data ?? []).map(mapScryfallCard));
-      pageUrl = payload?.has_more ? payload.next_page : undefined;
-      if (pageUrl) await new Promise((resolve) => setTimeout(resolve, 100));
-    }
-    const resolvedPrintings = printings.length ? printings : [card];
-    const cacheEntry = { expiresAt: Date.now() + CACHE_DURATION, cards: resolvedPrintings };
-    printingCache.set(cacheKey, cacheEntry);
-    try {
-      await Storage.setItem(`scryfall-printings:${encodeURIComponent(cacheKey)}`, JSON.stringify(cacheEntry));
-    } catch {
-      // The in-memory result remains available for this session.
-    }
-    return resolvedPrintings;
+      return rankByName([...byOracle.values()], trimmed).slice(0, 20);
+    });
+  },
+  getPrintings(card, signal) {
+    const oracleId = card.printsSearchUrl;
+    if (!oracleId) return Promise.resolve([card]);
+    return cached(`scryfall:prints:v2:${oracleId}`, async () => {
+      const printings: CatalogPrinting[] = [];
+      let url: string | undefined = searchUrl(`oracleid:${oracleId} (lang:it or lang:en)`, 'prints');
+      while (url && printings.length < 400) {
+        const page: SearchPage | null = await requestJson(url, signal);
+        printings.push(...(page?.data ?? []).map(mapCard));
+        url = page?.has_more ? page.next_page : undefined;
+      }
+      const nameIt = printings.find((printing) => printing.nameIt)?.nameIt ?? card.nameIt;
+      return (printings.length ? printings : [card]).map((printing) => ({ ...printing, nameIt: printing.nameIt ?? nameIt }));
+    });
   },
 };

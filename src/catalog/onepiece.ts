@@ -25,7 +25,6 @@ type CacheEntry<T> = { expiresAt: number; data: T };
 const searchCache = new Map<string, CacheEntry<CatalogCard[]>>();
 const printingCache = new Map<string, CacheEntry<CatalogPrinting[]>>();
 const setCardCache = new Map<string, CacheEntry<OptcgApiCard[]>>();
-let setListPromise: Promise<OptcgSet[]> | undefined;
 let catalogPromise: Promise<OptcgApiCard[]> | undefined;
 let lastRequestAt = 0;
 
@@ -107,12 +106,15 @@ function mapCard(card: OptcgApiCard): CatalogCard {
     game: 'onepiece',
     externalId,
     name: card.card_name,
+    nameEn: card.card_name,
+    language: 'en',
     setName: card.set_name,
     setId: card.set_id,
     setCode: card.set_id,
     collectorNumber,
     collectorNumberLabel: collectorNumber || undefined,
     imageUrl: card.card_image,
+    thumbnailUrl: card.card_image,
     rarity: card.rarity,
     colors: card.card_color ? card.card_color.split(/\s+/) : undefined,
     typeLine: [card.card_type, card.sub_types].filter(Boolean).join(' · ') || undefined,
@@ -120,8 +122,12 @@ function mapCard(card: OptcgApiCard): CatalogCard {
   };
 }
 
+/** One Piece via OPTCG API. Cards are printed in English (no Italian edition exists). */
 export const onepieceProvider: CardCatalogProvider = {
   game: 'onepiece',
+  source: 'optcgapi',
+  label: 'OPTCG API',
+  searchHint: 'Nome inglese o codice, es. Luffy o OP01-024',
   async search(query: string, signal?: AbortSignal): Promise<CatalogCard[]> {
     const trimmedQuery = query.trim();
     if (trimmedQuery.length < 2) return [];

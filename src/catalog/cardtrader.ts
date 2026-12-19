@@ -9,6 +9,7 @@ type ApiRecord = Record<string, unknown>;
 type CardTraderCatalog = { games: ApiRecord[]; expansions: ApiRecord[] };
 
 let catalogPromise: Promise<CardTraderCatalog> | null = null;
+let catalogToken: string | null = null;
 
 export async function getCardTraderToken(): Promise<string | null> {
   if (Platform.OS === 'web') return globalThis.localStorage?.getItem(CARDTRADER_TOKEN_KEY) ?? null;
@@ -47,7 +48,8 @@ function normalize(value: unknown): string {
 }
 
 async function getCatalog(token: string): Promise<CardTraderCatalog> {
-  if (!catalogPromise) {
+  if (!catalogPromise || catalogToken !== token) {
+    catalogToken = token;
     const headers = { Authorization: `Bearer ${token}` };
     catalogPromise = Promise.all([
       fetch(`${CARDTRADER_API_BASE}/games`, { headers }),
