@@ -36,12 +36,27 @@ const MAGIC_LANGUAGES: Record<string, string> = {
   EN: 'en', IT: 'it', '1T': 'it', LT: 'it', DE: 'de', FR: 'fr', ES: 'es', SP: 'es', PT: 'pt',
   JP: 'ja', JA: 'ja', RU: 'ru', KO: 'ko', CS: 'zhs', CT: 'zht',
 };
-const MAGIC_SET_LINE = /([A-Z0-9]{3,5})\s*[^A-Z0-9\s]{0,2}\s*(EN|IT|1T|LT|DE|FR|ES|SP|PT|JP|JA|RU|KO|CS|CT)\b/;
-/** "DMU • IT" → set DMU (as read, possibly with OCR look-alikes), Italian. */
-export function readMagicSetLine(text: string): { set: string; language: string; matched: string } | null {
+const MAGIC_SET_LINE = /([A-Z0-9]{3,5})\s*([^A-Z0-9\s]{0,2})\s*(EN|IT|1T|LT|DE|FR|ES|SP|PT|JP|JA|RU|KO|CS|CT)\b/;
+/** Foil copies print a star between set and language ("DMU ★ IT") where others have a dot. */
+const FOIL_MARK = /[★☆✦✧✩✪✫✬✭✮✯✰*]/;
+/** "DMU • IT" → set DMU (as read, possibly with OCR look-alikes), Italian, not foil. */
+export function readMagicSetLine(text: string): { set: string; language: string; foil: boolean; matched: string } | null {
   const match = text.toUpperCase().match(MAGIC_SET_LINE);
   if (!match) return null;
-  return { set: match[1], language: MAGIC_LANGUAGES[match[2]], matched: match[0] };
+  return { set: match[1], language: MAGIC_LANGUAGES[match[3]], foil: FOIL_MARK.test(match[2]), matched: match[0] };
+}
+
+/**
+ * Tokens and emblems, from their type line ("Pedina Creatura — Zombie", "Token Creature", "Emblema").
+ * Only a line that starts with the word counts: rules text often says "crea una pedina".
+ */
+export function readMagicExtraKind(lines: Pick<OcrLine, 'text'>[]): 'token' | 'emblem' | null {
+  for (const line of lines) {
+    const text = line.text.trim().toUpperCase();
+    if (/^EMBLEM(A)?\b/.test(text)) return 'emblem';
+    if (/^(PEDINA|TOKEN)\b/.test(text)) return 'token';
+  }
+  return null;
 }
 
 /** Collector numbers on the set line and the line above it: "0123", "123/269", "R 0123". */

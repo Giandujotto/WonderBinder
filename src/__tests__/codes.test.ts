@@ -1,15 +1,21 @@
 import { describe, expect, it } from '@jest/globals';
-import { collectorNumbers, readMagicSetLine, readOnePieceCode, readYugiohCode } from '../scanner/codes';
+import { collectorNumbers, readMagicExtraKind, readMagicSetLine, readOnePieceCode, readYugiohCode } from '../scanner/codes';
 import type { OcrLine } from '../scanner/ocr';
 
 const line = (text: string, top: number, left = 10, height = 12): OcrLine => ({ text, top, left, height });
 
 describe('Magic', () => {
   it('reads set and language from the bottom-left line', () => {
-    expect(readMagicSetLine('DMU • IT  Artist Name')).toEqual({ set: 'DMU', language: 'it', matched: 'DMU • IT' });
+    expect(readMagicSetLine('DMU • IT  Artist Name')).toEqual({ set: 'DMU', language: 'it', foil: false, matched: 'DMU • IT' });
     expect(readMagicSetLine('M21 · EN')?.language).toBe('en');
     expect(readMagicSetLine('MH3 1T')?.language).toBe('it');
     expect(readMagicSetLine('Lightning Bolt')).toBeNull();
+  });
+
+  it('reads foil from the star in place of the dot', () => {
+    expect(readMagicSetLine('DMU ★ IT  Artist Name')).toMatchObject({ set: 'DMU', language: 'it', foil: true });
+    expect(readMagicSetLine('NEO * EN')?.foil).toBe(true);
+    expect(readMagicSetLine('NEO • EN')?.foil).toBe(false);
   });
 
   it('takes the collector number from the line above the set code', () => {
@@ -27,6 +33,21 @@ describe('Magic', () => {
   it('ignores numbers far from the set line, such as power and toughness', () => {
     const setLine = line('DMU • IT', 500);
     expect(collectorNumbers([line('4/4', 200, 300), line('0099 R', 486), setLine], setLine, 'DMU • IT')).toEqual(['99']);
+  });
+});
+
+describe('Magic tokens and emblems', () => {
+  const text = (...values: string[]) => values.map((value) => ({ text: value }));
+  it('reads the code of an emblem, as printed on the card', () => {
+    expect(readMagicSetLine('NEO • IT  Yongjae Choi')).toMatchObject({ set: 'NEO', language: 'it' });
+  });
+  it('spots emblems and tokens from the type line', () => {
+    expect(readMagicExtraKind(text('Kaito Shizuki', 'Emblema', 'Ogniqualvolta una creatura'))).toBe('emblem');
+    expect(readMagicExtraKind(text('Zombie', 'Pedina Creatura — Zombie'))).toBe('token');
+    expect(readMagicExtraKind(text('Spirit', 'Token Creature — Spirit'))).toBe('token');
+  });
+  it('ignores rules text that mentions tokens', () => {
+    expect(readMagicExtraKind(text('Fulmine', 'Istantaneo', 'Crea una pedina Zombie 2/2.'))).toBeNull();
   });
 });
 

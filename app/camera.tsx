@@ -4,9 +4,11 @@ import { router, useLocalSearchParams } from 'expo-router';
 import { useSQLiteContext } from 'expo-sqlite';
 import { File } from 'expo-file-system';
 import { SafeAreaView } from 'react-native-safe-area-context';
-import { ActivityIndicator, Alert, Platform, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { ActivityIndicator, Platform, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { notify } from '../src/dialogs';
 import { getGame } from '../src/db/cards';
 import { CardArt } from '../src/components/ui';
+import { normalizeText } from '../src/catalog/cache';
 import { readCardText } from '../src/scanner/ocr';
 import { identifyCard } from '../src/scanner/identify';
 import { clearScannedCards, peekScannedCards, setScannedCards, type ScannedCard } from '../src/scanner/session';
@@ -21,8 +23,26 @@ const SCAN_HINTS = {
 
 /** Pause between two reads, so the phone stays responsive and the catalogs are not flooded. */
 const READ_PAUSE = 350;
+/**
+ * Where the game prints a code, a card read only by its name has no certain printing: the scanner
+ * keeps looking for the code for this many reads before it settles for the name.
+ */
+const NAME_ONLY_READS = 4;
+/** Reads with no card before the same card counts as a new copy: one blurry frame is not enough. */
+const EMPTY_READS_TO_REARM = 2;
+
+const CODE_PLACE = {
+  magic: 'il codice in basso a sinistra',
+  yugioh: 'il codice sotto l’illustrazione',
+  onepiece: 'il codice in basso a destra',
+  pokemon: 'il nome',
+} as const;
 
 type Status = { kind: 'idle' | 'reading' | 'found' | 'again'; text: string };
+
+/** The same card whatever its printing, to swap a read by name for the exact printing. */
+const sameCard = (a: ScannedCard['card'], b: ScannedCard['card']) =>
+  normalizeText(a.nameEn ?? a.name) === normalizeText(b.nameEn ?? b.name);
 
 export default function CameraScreen() {
   const params = useLocalSearchParams<{ game?: string }>();
@@ -48,6 +68,9 @@ export default function CameraScreen() {
   const lastKey = useRef('');
   /** An uncertain read (name only, or a code whose name did not match) must repeat before it counts. */
   const pendingRead = useRef('');
+  const pendingCount = useRef(0);
+  /** Reads in a row with no card: once the card has left the frame, showing it again adds a copy. */
+  const emptyReads = useRef(0);
   const mounted = useRef(true);
 
   useEffect(() => {
@@ -73,27 +96,54 @@ export default function CameraScreen() {
     const result = await identifyCard(db, game.id, lines);
     if (result.kind !== 'card') {
       pendingRead.current = '';
+      pendingCount.current = 0;
+      emptyReads.current += 1;
+      if (emptyReads.current >= EMPTY_READS_TO_REARM) lastKey.current = '';
       return 'nothing' as const;
     }
+    emptyReads.current = 0;
     // The language printed in the code is part of the copy: an IT and an EN copy are two entries.
     const language = result.language ?? result.card.language;
-    const key = `${result.card.externalId}:${language ?? ''}`;
-    if (result.confirm && pendingRead.current !== key) {
-      pendingRead.current = key;
-      return 'checking' as const;
-    }
+    // Foil and non-foil copies are two entries too.
+    const foil = result.foil === true;
+    const key = `${result.card.externalId}:${language ?? ''}${foil ? ':foil' : ''}`;
+    const nameOnly = result.via === 'name' && game.id !== 'pokemon';
+    const needed = nameOnly ? NAME_ONLY_READS : result.confirm ? 2 : 1;
+    pendingCount.current = pendingRead.current === key ? pendingCount.current + 1 : 1;
+    pendingRead.current = key;
+    if (pendingCount.current < needed) return nameOnly ? ('looking-for-code' as const) : ('checking' as const);
     pendingRead.current = '';
+    pendingCount.current = 0;
     const name = result.card.nameIt ?? result.card.name;
     if (key === lastKey.current) return 'same' as const;
+    const detail = [result.card.setCode ?? result.card.collectorNumber, language?.toUpperCase(), foil ? 'foil' : null].filter(Boolean).join(' · ');
+
+    // The card in front of the camera was taken by its name and now its code is read: same copy, exact printing.
+    const byName = cardsRef.current.find((item) => item.key === lastKey.current && item.via === 'name');
+    if (result.via === 'code' && byName && sameCard(byName.card, result.card)) {
+      const merged = cardsRef.current.find((item) => item.key === key);
+      updateCards(
+        merged
+          ? cardsRef.current.filter((item) => item !== byName).map((item) => (item === merged ? { ...item, quantity: item.quantity + byName.quantity } : item))
+          : cardsRef.current.map((item) => (item === byName ? { ...item, key, card: result.card, via: 'code', foil, ...(language ? { language } : {}) } : item)),
+      );
+      lastKey.current = key;
+      if (mounted.current) setStatus({ kind: 'found', text: `Ristampa trovata: ${name}${detail ? ` (${detail})` : ''}` });
+      return 'found' as const;
+    }
+
     lastKey.current = key;
     const existing = cardsRef.current.find((item) => item.key === key);
     if (existing) {
-      if (mounted.current) setStatus({ kind: 'again', text: `${name} è già nella lista` });
+      // Back in front of the camera after leaving it: another copy.
+      const quantity = existing.quantity + 1;
+      updateCards([{ ...existing, quantity }, ...cardsRef.current.filter((item) => item !== existing)]);
+      if (mounted.current) setStatus({ kind: 'found', text: `${name} · ${quantity} copie` });
       return 'found' as const;
     }
-    updateCards([{ key, card: result.card, via: result.via, quantity: 1, ...(language ? { language } : {}) }, ...cardsRef.current]);
-    const detail = [result.card.setCode ?? result.card.collectorNumber, language?.toUpperCase()].filter(Boolean).join(' · ');
-    if (mounted.current) setStatus({ kind: 'found', text: `Trovata: ${name}${detail ? ` (${detail})` : ''}` });
+    updateCards([{ key, card: result.card, via: result.via, quantity: 1, ...(foil ? { foil } : {}), ...(language ? { language } : {}) }, ...cardsRef.current]);
+    const text = result.via === 'name' ? `Trovata dal nome: ${name} · set da controllare` : `Trovata: ${name}${detail ? ` (${detail})` : ''}`;
+    if (mounted.current) setStatus({ kind: 'found', text });
     return 'found' as const;
   }, [db, game.id]);
 
@@ -108,14 +158,16 @@ export default function CameraScreen() {
           const outcome = await readOnce();
           if (outcome === 'unavailable') {
             setRunning(false);
-            Alert.alert('Riconoscimento non disponibile', 'Il riconoscimento delle carte funziona nell’app installata, non in Expo Go o nel browser. Cerca la carta per nome.');
+            notify('Riconoscimento non disponibile', 'Il riconoscimento delle carte funziona nell’app installata, non in Expo Go o nel browser. Cerca la carta per nome.');
             return;
           }
           if (outcome === 'checking' && mounted.current) {
             setStatus({ kind: 'reading', text: 'Verifico… tieni ferma la carta' });
           }
+          if (outcome === 'looking-for-code' && mounted.current) {
+            setStatus({ kind: 'reading', text: `Cerco ${CODE_PLACE[game.id]}…` });
+          }
           if (outcome === 'nothing' && mounted.current) {
-            lastKey.current = '';
             setStatus((current) => (current.kind === 'reading' ? current : { kind: 'reading', text: 'Cerco una carta…' }));
           }
         } catch (error) {
@@ -125,7 +177,7 @@ export default function CameraScreen() {
       }
     })();
     return () => { cancelled = true; };
-  }, [cameraReady, running, readOnce]);
+  }, [cameraReady, running, readOnce, game.id]);
 
   useEffect(() => () => { mounted.current = false; runningRef.current = false; }, []);
 
@@ -195,7 +247,7 @@ export default function CameraScreen() {
         </View>
 
         <View style={styles.bottomPanel}>
-          <Text style={styles.hintText}>{SCAN_HINTS[game.id]}</Text>
+          <Text style={styles.hintText}>{SCAN_HINTS[game.id]} Più copie? Togli la carta dall’inquadratura e rimettila.</Text>
           {cards.length > 0 && (
             <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.found}>
               {cards.map((item) => (

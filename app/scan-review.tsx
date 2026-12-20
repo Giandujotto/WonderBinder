@@ -2,7 +2,8 @@ import { useEffect, useMemo, useState } from 'react';
 import { router, useLocalSearchParams } from 'expo-router';
 import { useSQLiteContext } from 'expo-sqlite';
 import { SafeAreaView } from 'react-native-safe-area-context';
-import { ActivityIndicator, Alert, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { ActivityIndicator, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { notify } from '../src/dialogs';
 import { addOrMergeCard, CONDITIONS, getGame, languagesFor, type GameId } from '../src/db/cards';
 import { useCatalogProviders } from '../src/catalog';
 import { catalogFields, catalogImage, sameNumber } from '../src/catalog/save';
@@ -114,7 +115,7 @@ export default function ScanReviewScreen() {
       router.dismissTo({ pathname: '/binder', params: { game } });
     } catch (error) {
       console.error('Unable to save scanned cards', error);
-      Alert.alert('Salvataggio non completo', `${saved} di ${items.length} carte sono state salvate. Riprova per le altre.`);
+      notify('Salvataggio non completo', `${saved} di ${items.length} carte sono state salvate. Riprova per le altre.`);
       setItems((current) => current.slice(saved));
     } finally {
       setSaving(false);
@@ -147,7 +148,7 @@ export default function ScanReviewScreen() {
               const isOpen = item.key === expanded;
               const inSet = (item.printings ?? []).filter((p) => setKeyOf(p) === setKeyOf(item.printing));
               return (
-                <View key={item.key} style={[styles.item, isOpen && { borderColor: currentGame.border }]}>
+                <View key={item.key} style={[styles.item, item.via === 'name' && styles.itemUnsure, isOpen && { borderColor: currentGame.border }]}>
                   <Pressable onPress={() => { setExpanded(isOpen ? null : item.key); setOpenMenu(null); }} style={styles.itemTop} accessibilityRole="button">
                     <CardArt uri={item.printing.thumbnailUrl ?? item.printing.imageUrl} game={currentGame} width={52} />
                     <View style={styles.itemCopy}>
@@ -156,8 +157,9 @@ export default function ScanReviewScreen() {
                         {[item.printing.setName, numberOf(item.printing), item.language?.toUpperCase()].filter(Boolean).join(' · ')}
                       </Text>
                       <Text style={styles.itemMeta} numberOfLines={1}>
-                        {[CONDITIONS.find((c) => c.id === item.condition)?.short, item.foil ? 'Foil' : null, item.via === 'name' ? 'letta dal nome: controlla il set' : null].filter(Boolean).join(' · ')}
+                        {[CONDITIONS.find((c) => c.id === item.condition)?.short, item.foil ? 'Foil' : null].filter(Boolean).join(' · ')}
                       </Text>
+                      {item.via === 'name' && <Text style={styles.unsure} numberOfLines={1}>Letta dal nome: tocca e scegli il set giusto</Text>}
                     </View>
                     <View style={styles.stepper}>
                       <Pressable onPress={() => update(item.key, (i) => ({ quantity: Math.max(1, i.quantity - 1) }))} style={styles.stepperButton} accessibilityLabel="Togli una copia"><Text style={styles.stepperText}>−</Text></Pressable>
@@ -189,7 +191,8 @@ export default function ScanReviewScreen() {
                               onPress: () => {
                                 const candidates = (item.printings ?? []).filter((p) => setKeyOf(p) === key);
                                 const next = candidates.find((p) => p.language === item.language) ?? candidates[0] ?? option;
-                                update(item.key, () => ({ printing: next }));
+                                // Chosen by hand (even the same set): no longer a guess from the name.
+                                update(item.key, () => ({ printing: next, via: 'code' }));
                                 setOpenMenu(null);
                               },
                             }))}
@@ -206,7 +209,7 @@ export default function ScanReviewScreen() {
                                   label: [numberOf(option), option.finishLabel].filter(Boolean).join(' · '),
                                   active: option.externalId === item.printing.externalId,
                                   onPress: () => {
-                                    update(item.key, () => ({ printing: option, language: option.language ?? item.language }));
+                                    update(item.key, () => ({ printing: option, language: option.language ?? item.language, via: 'code' }));
                                     setOpenMenu(null);
                                   },
                                 }))}
@@ -285,6 +288,8 @@ const styles = StyleSheet.create({
   itemCopy: { flex: 1, minWidth: 0, gap: 2 },
   itemName: { color: colors.text, fontSize: 15, fontWeight: '800' },
   itemMeta: { color: colors.muted, fontSize: 12 },
+  itemUnsure: { borderColor: colors.danger },
+  unsure: { color: colors.danger, fontSize: 12, fontWeight: '700' },
   stepper: { flexDirection: 'row', alignItems: 'center', borderRadius: radius.sm, borderWidth: 1, borderColor: colors.border },
   stepperButton: { width: 32, height: 36, alignItems: 'center', justifyContent: 'center' },
   stepperText: { color: colors.text, fontSize: 18, fontWeight: '700' },

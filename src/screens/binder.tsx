@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 import { router, useFocusEffect, useLocalSearchParams } from 'expo-router';
 import { useSQLiteContext } from 'expo-sqlite';
 import { SafeAreaView } from 'react-native-safe-area-context';
-import { Alert, BackHandler, FlatList, Pressable, ScrollView, StyleSheet, Text, TextInput, useWindowDimensions, View } from 'react-native';
+import { BackHandler, FlatList, Pressable, ScrollView, StyleSheet, Text, TextInput, useWindowDimensions, View } from 'react-native';
 import { BinderCard, getGame, listCards, removeCard, removeCards, setCardQuantity, type Game } from '../db/cards';
 import Storage from 'expo-sqlite/kv-store';
 import { getCardTraderPrices, getCardTraderToken, type PriceMatch } from '../catalog/cardtrader';
@@ -13,6 +13,7 @@ import { Dropdown } from '../components/Dropdown';
 import { AddToGroupPanel, GroupBar, groupLabel } from '../components/Groups';
 import { addCardsToGroup, createGroup, deleteGroup, listGroupContents, listGroups, removeCardsFromGroup, setGroupQuantity, updateGroup, type CardGroup, type GroupContents, type GroupKind } from '../db/groups';
 import { typesOf } from '../catalog/cardTypes';
+import { confirmAction } from '../dialogs';
 import { colors, radius, type } from '../theme';
 
 const MAGIC_COLORS = [
@@ -277,10 +278,10 @@ export default function BinderScreen() {
       void setGroupQuantity(db, activeGroup.id, card.id, 0).then(refresh);
       return;
     }
-    Alert.alert('Rimuovere la carta?', `“${card.name}” verrà tolta dal raccoglitore.`, [
-      { text: 'Annulla', style: 'cancel' },
-      { text: 'Rimuovi', style: 'destructive', onPress: async () => { await removeCard(db, card.id); await refresh(); } },
-    ]);
+    confirmAction('Rimuovere la carta?', `“${card.name}” verrà tolta dal raccoglitore.`, 'Rimuovi', async () => {
+      await removeCard(db, card.id);
+      await refresh();
+    });
   };
   const changeQuantity = async (card: BinderCard, delta: number) => {
     if (card.quantity + delta <= 0) {
@@ -308,13 +309,11 @@ export default function BinderScreen() {
       return;
     }
     const copies = cards.filter((card) => selection.has(card.id)).reduce((sum, card) => sum + card.quantity, 0);
-    Alert.alert(
+    confirmAction(
       `Rimuovere ${ids.length} ${ids.length === 1 ? 'carta' : 'carte'}?`,
       `Verranno tolte dal raccoglitore ${copies} ${copies === 1 ? 'copia' : 'copie'} in tutto.`,
-      [
-        { text: 'Annulla', style: 'cancel' },
-        { text: 'Rimuovi', style: 'destructive', onPress: async () => { await removeCards(db, ids); clearSelection(); await refresh(); } },
-      ],
+      'Rimuovi',
+      async () => { await removeCards(db, ids); clearSelection(); await refresh(); },
     );
   };
 

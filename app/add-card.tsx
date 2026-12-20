@@ -2,19 +2,8 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { router, useLocalSearchParams } from 'expo-router';
 import { useSQLiteContext } from 'expo-sqlite';
 import { SafeAreaView } from 'react-native-safe-area-context';
-import {
-  ActivityIndicator,
-  Alert,
-  KeyboardAvoidingView,
-  Linking,
-  Platform,
-  Pressable,
-  ScrollView,
-  StyleSheet,
-  Text,
-  TextInput,
-  View,
-} from 'react-native';
+import { ActivityIndicator, KeyboardAvoidingView, Linking, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
+import { notify } from '../src/dialogs';
 import { addOrMergeCard, CONDITIONS, GAMES, getCard, getGame, languagesFor, updateCard, type BinderCard, type GameId, type NewCard } from '../src/db/cards';
 import { useCatalogProviders } from '../src/catalog';
 import { getCardmarketPrices, type MarketPrice } from '../src/catalog/cardmarket';
@@ -232,11 +221,11 @@ export default function AddCardScreen() {
   const save = async () => {
     const displayName = (selected ? printing?.nameIt ?? selected.nameIt ?? printing?.name ?? selected.name : name).trim();
     if (!displayName) {
-      Alert.alert('Nome mancante', 'Cerca la carta nel catalogo oppure scrivi il nome.');
+      notify('Nome mancante', 'Cerca la carta nel catalogo oppure scrivi il nome.');
       return;
     }
     if (selected && printingsLoading) {
-      Alert.alert('Un momento', 'Sto ancora caricando set e versioni della carta.');
+      notify('Un momento', 'Sto ancora caricando set e versioni della carta.');
       return;
     }
     setSaving(true);
@@ -284,16 +273,15 @@ export default function AddCardScreen() {
         if (router.canGoBack()) router.back();
         else router.replace({ pathname: '/binder', params: { game } });
       };
-      // (Alerts have no buttons on the web, so there it just goes back.)
-      if (merged && Platform.OS !== 'web') {
+      if (merged) {
         // The same copy was already in the binder: its quantity went up instead of a second row.
-        Alert.alert('Carta già presente', `Ho aggiunto ${quantity} ${quantity === 1 ? 'copia' : 'copie'} alla stessa carta già nel raccoglitore.`, [{ text: 'OK', onPress: leave }]);
+        notify('Carta già presente', `Ho aggiunto ${quantity} ${quantity === 1 ? 'copia' : 'copie'} alla stessa carta già nel raccoglitore.`, leave);
       } else {
         leave();
       }
     } catch (error) {
       console.error('Unable to save card', error);
-      Alert.alert('Salvataggio non riuscito', 'La carta non è stata salvata. Riprova.');
+      notify('Salvataggio non riuscito', 'La carta non è stata salvata. Riprova.');
     } finally {
       setSaving(false);
     }
