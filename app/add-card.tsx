@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { router, useLocalSearchParams } from 'expo-router';
 import { useSQLiteContext } from 'expo-sqlite';
+import Storage from 'expo-sqlite/kv-store';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { ActivityIndicator, KeyboardAvoidingView, Linking, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import { notify } from '../src/dialogs';
@@ -14,6 +15,8 @@ import { Dropdown } from '../src/components/Dropdown';
 import { groupLabel } from '../src/components/Groups';
 import { groupsOfCard, listGroups, setGroupQuantity, type CardGroup } from '../src/db/groups';
 import { colors, radius, type } from '../src/theme';
+
+const EXTRAS_KEY = 'search:magic:extras';
 
 const setKeyOf = (printing: CatalogPrinting) => printing.setId ?? printing.setCode ?? printing.setName ?? printing.externalId;
 const numberLabel = (printing: CatalogPrinting | undefined) =>
@@ -41,6 +44,16 @@ export default function AddCardScreen() {
 
   const [query, setQuery] = useState('');
   const [results, setResults] = useState<CatalogCard[]>([]);
+  /** Magic only: also tokens, emblems, art cards, minigames… Remembered between searches. */
+  const [extras, setExtras] = useState(false);
+  useEffect(() => {
+    void Storage.getItem(EXTRAS_KEY).then((value) => setExtras(value === '1')).catch(() => undefined);
+  }, []);
+  const toggleExtras = () => {
+    const next = !extras;
+    setExtras(next);
+    void Storage.setItem(EXTRAS_KEY, next ? '1' : '0').catch(() => undefined);
+  };
   const [searching, setSearching] = useState(false);
   const [searchError, setSearchError] = useState('');
   const [selected, setSelected] = useState<CatalogCard | null>(null);
@@ -96,7 +109,7 @@ export default function AddCardScreen() {
       setSearching(true);
       setSearchError('');
       try {
-        const found = await provider.search(trimmed, controller.signal);
+        const found = await provider.search(trimmed, controller.signal, { extras: game === 'magic' && extras });
         if (!controller.signal.aborted) setResults(found.slice(0, 12));
       } catch (error) {
         if (controller.signal.aborted) return;
@@ -111,7 +124,7 @@ export default function AddCardScreen() {
       clearTimeout(timer);
       controller.abort();
     };
-  }, [query, provider]);
+  }, [query, provider, extras, game]);
 
   // Printings of the chosen card.
   useEffect(() => {
@@ -330,6 +343,14 @@ export default function AddCardScreen() {
                 />
               </View>
               <Text style={styles.hint}>{(hasQuery && searchError) || provider.searchHint}</Text>
+              {game === 'magic' && (
+                <Pressable onPress={toggleExtras} style={styles.extrasRow} accessibilityRole="checkbox" accessibilityState={{ checked: extras }}>
+                  <View style={[styles.checkbox, extras && { backgroundColor: currentGame.color, borderColor: currentGame.color }]}>
+                    {extras ? <Text style={styles.checkmark}>✓</Text> : null}
+                  </View>
+                  <Text style={styles.extrasText}>Includi extra: pedine, emblemi, carte arte, minigiochi, dungeon…</Text>
+                </Pressable>
+              )}
               {hasQuery && !searching && !searchError && results.length === 0 && (
                 <Text style={styles.hint}>Nessun risultato: puoi inserire la carta a mano qui sotto.</Text>
               )}
@@ -538,6 +559,10 @@ const styles = StyleSheet.create({
   searchInput: { flex: 1, color: colors.text, fontSize: 16, paddingVertical: 12 },
   clear: { color: colors.textSecondary, fontSize: 24, paddingHorizontal: 4 },
   hint: { ...type.caption, marginTop: 8 },
+  extrasRow: { flexDirection: 'row', alignItems: 'center', gap: 8, marginTop: 10 },
+  checkbox: { width: 20, height: 20, borderRadius: 6, borderWidth: 1.5, borderColor: colors.border, alignItems: 'center', justifyContent: 'center' },
+  checkmark: { color: colors.background, fontSize: 13, fontWeight: '900', lineHeight: 15 },
+  extrasText: { ...type.caption, flex: 1 },
   results: { marginTop: 12, backgroundColor: colors.surface, borderRadius: radius.md, borderWidth: 1, borderColor: colors.border, overflow: 'hidden' },
   result: { flexDirection: 'row', alignItems: 'center', gap: 12, paddingHorizontal: 12, paddingVertical: 10 },
   resultDivider: { borderTopWidth: 1, borderTopColor: colors.border },

@@ -27,6 +27,11 @@ export type CatalogCard = {
 
 export type CatalogPrinting = CatalogCard;
 
+export type SearchOptions = {
+  /** Magic: also tokens, emblems, art cards, minigames, dungeons, stickers… */
+  extras?: boolean;
+};
+
 /** Each game supplies its own catalog without changing the local binder model. */
 export interface CardCatalogProvider {
   readonly game: GameId;
@@ -35,7 +40,7 @@ export interface CardCatalogProvider {
   /** Name shown in the attribution line. */
   readonly label: string;
   readonly searchHint: string;
-  search(query: string, signal?: AbortSignal): Promise<CatalogCard[]>;
+  search(query: string, signal?: AbortSignal, options?: SearchOptions): Promise<CatalogCard[]>;
   getPrintings(card: CatalogCard, signal?: AbortSignal): Promise<CatalogPrinting[]>;
   /** Optional: fills in details (rarity, type, other-language name) for the chosen printing before saving. */
   resolve?(printing: CatalogPrinting, signal?: AbortSignal): Promise<CatalogPrinting>;

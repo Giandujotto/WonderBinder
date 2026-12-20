@@ -60,11 +60,26 @@ export function readMagicExtraKind(lines: Pick<OcrLine, 'text'>[]): 'token' | 'e
 }
 
 /** Collector numbers on the set line and the line above it: "0123", "123/269", "R 0123". */
-export function collectorNumbers(lines: OcrLine[], setLine: OcrLine, setText: string): string[] {
+function codeLines(lines: OcrLine[], setLine: OcrLine) {
   const height = Math.max(setLine.height, 8);
-  const nearby = lines
+  return lines
     .filter((line) => line === setLine || (line.top < setLine.top && setLine.top - line.top <= height * 3.2 && Math.abs(line.left - setLine.left) <= height * 8))
     .sort((a, b) => (a === setLine ? 1 : b === setLine ? -1 : b.top - a.top));
+}
+
+/**
+ * The rarity letter after the number says a token ("015/019 T") or an emblem ("018/019 E"):
+ * those live in the set's token set on Scryfall, under English names only.
+ */
+export function readsAsToken(lines: OcrLine[], setLine: OcrLine, setText: string): boolean {
+  return codeLines(lines, setLine).some((line) => {
+    const text = line === setLine ? line.text.toUpperCase().replace(setText, ' ') : line.text.toUpperCase();
+    return /[0-9OISBL|]{1,4}\s*(?:\/\s*[0-9OISBL|]{1,4})?\s+[TE]\b/.test(text);
+  });
+}
+
+export function collectorNumbers(lines: OcrLine[], setLine: OcrLine, setText: string): string[] {
+  const nearby = codeLines(lines, setLine);
   const numbers: string[] = [];
   for (const line of nearby) {
     const text = (line === setLine ? line.text.toUpperCase().replace(setText, ' ') : line.text.toUpperCase());

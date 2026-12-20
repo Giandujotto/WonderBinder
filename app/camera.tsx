@@ -107,6 +107,8 @@ export default function CameraScreen() {
     // Foil and non-foil copies are two entries too.
     const foil = result.foil === true;
     const key = `${result.card.externalId}:${language ?? ''}${foil ? ':foil' : ''}`;
+    // Already counted and still in front of the camera: nothing to check again.
+    if (key === lastKey.current) return 'same' as const;
     const nameOnly = result.via === 'name' && game.id !== 'pokemon';
     const needed = nameOnly ? NAME_ONLY_READS : result.confirm ? 2 : 1;
     pendingCount.current = pendingRead.current === key ? pendingCount.current + 1 : 1;
@@ -115,7 +117,6 @@ export default function CameraScreen() {
     pendingRead.current = '';
     pendingCount.current = 0;
     const name = result.card.nameIt ?? result.card.name;
-    if (key === lastKey.current) return 'same' as const;
     const detail = [result.card.setCode ?? result.card.collectorNumber, language?.toUpperCase(), foil ? 'foil' : null].filter(Boolean).join(' · ');
 
     // The card in front of the camera was taken by its name and now its code is read: same copy, exact printing.

@@ -1,5 +1,5 @@
 import { describe, expect, it } from '@jest/globals';
-import { collectorNumbers, readMagicExtraKind, readMagicSetLine, readOnePieceCode, readYugiohCode } from '../scanner/codes';
+import { collectorNumbers, readMagicExtraKind, readMagicSetLine, readsAsToken, readOnePieceCode, readYugiohCode } from '../scanner/codes';
 import type { OcrLine } from '../scanner/ocr';
 
 const line = (text: string, top: number, left = 10, height = 12): OcrLine => ({ text, top, left, height });
@@ -46,6 +46,14 @@ describe('Magic tokens and emblems', () => {
     expect(readMagicExtraKind(text('Zombie', 'Pedina Creatura — Zombie'))).toBe('token');
     expect(readMagicExtraKind(text('Spirit', 'Token Creature — Spirit'))).toBe('token');
   });
+  it('reads the T or E after the number as a token or emblem', () => {
+    const setLine = line('AFR • IT', 500);
+    expect(readsAsToken([line('015/019 T', 486), setLine], setLine, 'AFR • IT')).toBe(true);
+    expect(readsAsToken([line('018/019 E', 486), setLine], setLine, 'AFR • IT')).toBe(true);
+    expect(readsAsToken([line('0123 C', 486), setLine], setLine, 'AFR • IT')).toBe(false);
+    expect(readsAsToken([line('0099 R', 486), setLine], setLine, 'AFR • IT')).toBe(false);
+  });
+
   it('ignores rules text that mentions tokens', () => {
     expect(readMagicExtraKind(text('Fulmine', 'Istantaneo', 'Crea una pedina Zombie 2/2.'))).toBeNull();
   });

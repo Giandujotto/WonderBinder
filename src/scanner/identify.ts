@@ -7,7 +7,7 @@ import { scryfallFuzzyName, scryfallPrinting, scryfallSetCodes } from '../catalo
 import type { CatalogCard } from '../catalog/types';
 import { ensureYugiohIndex, findYugiohPrintBySetNumber, searchYugiohIndex } from '../catalog/yugiohIndex';
 import type { OcrLine } from './ocr';
-import { collectorNumbers, guessName, readMagicExtraKind, readMagicSetLine, readOnePieceCode, readYugiohCode } from './codes';
+import { collectorNumbers, guessName, readMagicExtraKind, readMagicSetLine, readsAsToken, readOnePieceCode, readYugiohCode } from './codes';
 
 export { guessName } from './codes';
 
@@ -112,12 +112,17 @@ function printing(set: string, number: string, lang: string) {
 }
 
 async function identifyMagic(lines: OcrLine[], name: string): Promise<ScanResult> {
+  const extra = readMagicExtraKind(lines);
   // Lowest lines first: the code is at the bottom, and the rules text can contain look-alikes.
   for (const line of [...lines].sort((a, b) => b.top - a.top)) {
     const code = readMagicSetLine(line.text);
     if (!code) continue;
-    const sets = await realSetCodes(code.set);
+    const found = await realSetCodes(code.set);
     const { language, foil } = code;
+    // "T" or "E" after the number, or a "Pedina"/"Emblema" type line: the token set comes first and
+    // decides, because its cards only have English names ("Treasure" for "Tesoro").
+    const token = found.length > 1 && (extra !== null || readsAsToken(lines, line, code.matched));
+    const sets = token ? [found[1]] : found;
     for (const number of collectorNumbers(lines, line, code.matched)) {
       // The code gives printing and language. The name picks between the set and its token set
       // and double-checks the number: without a match the card must be read the same way twice.
@@ -125,14 +130,13 @@ async function identifyMagic(lines: OcrLine[], name: string): Promise<ScanResult
       for (const set of sets) {
         const card = await printing(set, number, language);
         if (!card) continue;
-        if (!name || nameMatches(card, name)) return { kind: 'card', card, via: 'code', language, foil, confirm: false };
+        if (token || !name || nameMatches(card, name)) return { kind: 'card', card, via: 'code', language, foil, confirm: false };
         first ??= card;
       }
       if (first) return { kind: 'card', card: first, via: 'code', language, foil, confirm: true };
     }
   }
   // Older cards have no code: fall back to the name, always read twice.
-  const extra = readMagicExtraKind(lines);
   // A token's name is just its creature type: by name it would match a real card.
   if (name && extra !== 'token') {
     const card = await scryfallFuzzyName(extra === 'emblem' ? `${name} Emblem` : name);

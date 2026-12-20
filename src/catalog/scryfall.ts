@@ -1,6 +1,7 @@
 import { REQUEST_HEADERS } from '../net';
 import { cached, normalizeText, rankByName } from './cache';
 import type { CardCatalogProvider, CatalogCard, CatalogPrinting } from './types';
+import { englishTokenQuery, italianTokenName } from './tokenNames';
 
 const API_ROOT = 'https://api.scryfall.com';
 
@@ -20,6 +21,7 @@ type ScryfallCard = {
   image_uris?: { normal?: string; small?: string };
   card_faces?: { image_uris?: { normal?: string; small?: string } }[];
   rarity?: string;
+  layout?: string;
   color_identity?: string[];
   finishes?: string[];
   frame_effects?: string[];
@@ -87,7 +89,9 @@ function mapCard(card: ScryfallCard): CatalogCard {
     ? 'Variante'
     : undefined;
   const finish = [card.lang.toUpperCase(), finishes, special].filter(Boolean).join(' · ');
-  const italian = card.lang === 'it' ? card.printed_name ?? undefined : undefined;
+  // Tokens, emblems and dungeons exist only in English: their Italian name comes from our own table.
+  const extra = /\b(Token|Emblem|Dungeon)\b/.test(card.type_line ?? '') || ['token', 'double_faced_token', 'emblem'].includes(card.layout ?? '');
+  const italian = card.lang === 'it' ? card.printed_name ?? undefined : extra ? italianTokenName(card.name) : undefined;
   return {
     game: 'magic',
     externalId: card.id,
@@ -143,22 +147,55 @@ export const scryfallProvider: CardCatalogProvider = {
   source: 'scryfall',
   label: 'Scryfall',
   searchHint: 'Nome in italiano o inglese, es. Fulmine o Lightning Bolt',
-  search(query, signal) {
+  search(query, signal, options) {
     const trimmed = query.trim();
-    return cached(`scryfall:search:v2:${normalizeText(trimmed)}`, async () => {
-      const [italian, english] = await Promise.all([
-        requestJson(searchUrl(`lang:it ${trimmed}`, 'cards'), signal),
-        requestJson(searchUrl(trimmed, 'cards'), signal),
+    const extras = options?.extras === true;
+    return cached(`scryfall:search:v5:${extras ? 'extras:' : ''}${normalizeText(trimmed)}`, async () => {
+      const include = extras ? ' include:extras' : '';
+      // Italian token names ("Tesoro", "Guerriero Elfo") become the English ones Scryfall knows.
+      const translated = extras ? englishTokenQuery(trimmed) : null;
+      const [italian, english, tokens] = await Promise.all([
+        requestJson(searchUrl(`lang:it ${trimmed}${include}`, 'cards'), signal),
+        requestJson(searchUrl(`${trimmed}${include}`, 'cards'), signal),
+        translated ? requestJson(searchUrl(`${translated} include:extras`, 'cards'), signal) : Promise.resolve(null),
       ]);
+      // Art cards, tokens and the like exist only in English: look them up by the English names found.
+      let related: SearchPage | null = null;
+      if (extras) {
+        // The closest Italian matches, not the newest: "Fulmine" before "Fulmine Spinato".
+        const closest = rankByName((italian?.data ?? []).map((card) => ({ name: card.printed_name ?? card.name, nameEn: card.name })), trimmed);
+        const names = [...new Set(closest.map((card) => card.nameEn.split(' // ')[0]))].slice(0, 3);
+        if (names.length) {
+          const byName = names.map((name) => `"${name.replace(/"/g, '')}"`).join(' or ');
+          related = await requestJson(searchUrl(`(${byName}) (layout:art_series or t:token or t:emblem) include:extras`, 'cards'), signal).catch(() => null);
+        }
+      }
+      const italianByEnglish = new Map((italian?.data ?? []).map((card) => [card.name, card.printed_name ?? card.name]));
       const byOracle = new Map<string, CatalogCard>();
-      for (const card of [...(italian?.data ?? []), ...(english?.data ?? [])]) {
+      for (const card of [...(italian?.data ?? []), ...(tokens?.data ?? []), ...(english?.data ?? []), ...(related?.data ?? [])]) {
         const mapped = mapCard(card);
+        if (card.layout === 'art_series') {
+          // "Lightning Bolt // Lightning Bolt" is the art card of Fulmine: named so, it sits next to the card.
+          const base = card.name.split(' // ')[0];
+          const italianName = italianByEnglish.get(base);
+          mapped.name = `${italianName ?? base} (carta arte)`;
+          mapped.nameIt = italianName ? mapped.name : undefined;
+        }
         const key = card.oracle_id ?? card.id;
         const existing = byOracle.get(key);
         if (!existing) byOracle.set(key, mapped);
         else if (!existing.nameIt && mapped.nameIt) existing.nameIt = mapped.nameIt;
       }
-      return rankByName([...byOracle.values()], trimmed).slice(0, 20);
+      // Each art card right after its card.
+      const ranked = rankByName([...byOracle.values()], trimmed);
+      const art = ranked.filter((card) => card.name.endsWith(' (carta arte)'));
+      const ordered = ranked.filter((card) => !art.includes(card));
+      for (const card of art) {
+        const base = card.nameEn?.split(' // ')[0];
+        const at = ordered.findIndex((other) => other.nameEn === base);
+        ordered.splice(at >= 0 ? at + 1 : ordered.length, 0, card);
+      }
+      return ordered.slice(0, 20);
     });
   },
   async getPrintings(card, signal) {
