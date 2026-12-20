@@ -13,7 +13,7 @@ import { clearScannedCards, peekScannedCards, setScannedCards, type ScannedCard 
 import { colors, radius } from '../src/theme';
 
 const SCAN_HINTS = {
-  magic: 'Leggo il nome e la riga “DMU • IT” con il numero, in basso a sinistra.',
+  magic: 'Leggo il codice in basso a sinistra (numero e “DMU • IT”): da lì ristampa e lingua.',
   yugioh: 'Leggo il codice del set sotto l’illustrazione, es. MAMS-IT040.',
   onepiece: 'Leggo il codice in basso a destra, es. OP01-024.',
   pokemon: 'Leggo il nome in alto: tieni la carta dritta e ben illuminata.',
@@ -46,8 +46,8 @@ export default function CameraScreen() {
   const cardsRef = useRef<ScannedCard[]>(initialCards);
   /** Last card read, to ignore the same card while it stays in front of the camera. */
   const lastKey = useRef('');
-  /** A card recognized only by name must be read twice in a row before it counts. */
-  const pendingName = useRef('');
+  /** An uncertain read (name only, or a code whose name did not match) must repeat before it counts. */
+  const pendingRead = useRef('');
   const mounted = useRef(true);
 
   useEffect(() => {
@@ -62,7 +62,7 @@ export default function CameraScreen() {
   const readOnce = useCallback(async () => {
     const camera = cameraRef.current;
     if (!camera) return 'skip' as const;
-    const picture = await camera.takePictureAsync({ quality: 0.5, shutterSound: false });
+    const picture = await camera.takePictureAsync({ quality: 0.7, shutterSound: false });
     if (!picture?.uri) return 'skip' as const;
     // The photo is only read, never kept: the binder uses the catalog image.
     const lines = await readCardText(picture.uri);
@@ -72,15 +72,17 @@ export default function CameraScreen() {
     if (!lines) return 'unavailable' as const;
     const result = await identifyCard(db, game.id, lines);
     if (result.kind !== 'card') {
-      pendingName.current = '';
+      pendingRead.current = '';
       return 'nothing' as const;
     }
-    const key = result.card.externalId;
-    if (result.via === 'name' && pendingName.current !== key) {
-      pendingName.current = key;
-      return 'nothing' as const;
+    // The language printed in the code is part of the copy: an IT and an EN copy are two entries.
+    const language = result.language ?? result.card.language;
+    const key = `${result.card.externalId}:${language ?? ''}`;
+    if (result.confirm && pendingRead.current !== key) {
+      pendingRead.current = key;
+      return 'checking' as const;
     }
-    pendingName.current = '';
+    pendingRead.current = '';
     const name = result.card.nameIt ?? result.card.name;
     if (key === lastKey.current) return 'same' as const;
     lastKey.current = key;
@@ -89,8 +91,9 @@ export default function CameraScreen() {
       if (mounted.current) setStatus({ kind: 'again', text: `${name} è già nella lista` });
       return 'found' as const;
     }
-    updateCards([{ key, card: result.card, via: result.via, quantity: 1 }, ...cardsRef.current]);
-    if (mounted.current) setStatus({ kind: 'found', text: `Trovata: ${name}` });
+    updateCards([{ key, card: result.card, via: result.via, quantity: 1, ...(language ? { language } : {}) }, ...cardsRef.current]);
+    const detail = [result.card.setCode ?? result.card.collectorNumber, language?.toUpperCase()].filter(Boolean).join(' · ');
+    if (mounted.current) setStatus({ kind: 'found', text: `Trovata: ${name}${detail ? ` (${detail})` : ''}` });
     return 'found' as const;
   }, [db, game.id]);
 
@@ -107,6 +110,9 @@ export default function CameraScreen() {
             setRunning(false);
             Alert.alert('Riconoscimento non disponibile', 'Il riconoscimento delle carte funziona nell’app installata, non in Expo Go o nel browser. Cerca la carta per nome.');
             return;
+          }
+          if (outcome === 'checking' && mounted.current) {
+            setStatus({ kind: 'reading', text: 'Verifico… tieni ferma la carta' });
           }
           if (outcome === 'nothing' && mounted.current) {
             lastKey.current = '';
@@ -164,7 +170,8 @@ export default function CameraScreen() {
 
   return (
     <View style={styles.screen}>
-      <CameraView ref={cameraRef} style={StyleSheet.absoluteFill} facing="back" onCameraReady={() => setCameraReady(true)} />
+      {/* animateShutter off: otherwise every read of the continuous scan flashes the preview. */}
+      <CameraView ref={cameraRef} style={StyleSheet.absoluteFill} facing="back" animateShutter={false} onCameraReady={() => setCameraReady(true)} />
       <SafeAreaView style={styles.overlay} edges={['top', 'bottom']}>
         <View style={styles.header}>
           <Pressable onPress={() => router.back()} style={styles.closeButton} accessibilityLabel="Chiudi lo scanner"><Text style={styles.closeText}>×</Text></Pressable>

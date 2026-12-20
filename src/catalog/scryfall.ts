@@ -123,6 +123,14 @@ export async function scryfallPrinting(setCode: string, number: string, lang?: s
   return null;
 }
 
+/** Every Scryfall set code (upper case), to check a set code read by the scanner. Kept a week. */
+export function scryfallSetCodes(): Promise<string[]> {
+  return cached('scryfall:sets:v1', async () => {
+    const page = (await requestJson(`${API_ROOT}/sets`)) as unknown as { data?: { code: string }[] } | null;
+    return (page?.data ?? []).map((set) => set.code.toUpperCase());
+  }, 7 * 24 * 60 * 60 * 1000);
+}
+
 /** Scryfall's typo-tolerant lookup of an English card name. */
 export async function scryfallFuzzyName(name: string): Promise<CatalogCard | null> {
   const card = (await requestJson(`${API_ROOT}/cards/named?${new URLSearchParams({ fuzzy: name }).toString()}`).catch(() => null)) as ScryfallCard | null;
