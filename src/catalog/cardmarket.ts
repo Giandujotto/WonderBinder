@@ -1,5 +1,5 @@
 import type { BinderCard, GameId } from '../db/cards';
-import { cached } from './cache';
+import { cached, cachedEach, inBatches } from './cache';
 import { scryfallCollection, type ScryfallCard } from './scryfall';
 import { pokemonCardId } from './pokemon';
 import { yugiohPasscode } from './yugioh';
@@ -37,20 +37,14 @@ function toNumber(value: unknown): number | null {
   return value !== null && value !== undefined && value !== '' && Number.isFinite(number) && number > 0 ? number : null;
 }
 
-/** Up to `limit` requests at a time. */
-async function inBatches<T>(items: T[], limit: number, run: (item: T) => Promise<void>) {
-  for (let start = 0; start < items.length; start += limit) {
-    await Promise.all(items.slice(start, start + limit).map((item) => run(item).catch(() => undefined)));
-  }
-}
-
 // --- Magic ---------------------------------------------------------------------------------------
 
 async function magicPrices(cards: BinderCard[], result: Record<number, MarketPrice>) {
   const ids = [...new Set(cards.map((card) => card.externalId).filter((id): id is string => Boolean(id)))];
   if (!ids.length) return;
-  const byId = await cached(`cardmarket:scryfall:${ids.sort().join(',')}`, async () => {
-    const owned = await scryfallCollection(ids.map((id) => ({ id })));
+  // One entry per printing: a new card only fetches its own price.
+  const byId = await cachedEach('cardmarket:scryfall:v2', ids, async (missing) => {
+    const owned = await scryfallCollection(missing.map((id) => ({ id })));
     // Non-English printings carry no prices on Scryfall: read the English printing of the same number.
     const needEnglish = owned.filter((card) => card.lang !== 'en' && card.set && card.collector_number);
     const english = needEnglish.length
@@ -116,9 +110,9 @@ async function yugiohPrices(cards: BinderCard[], result: Record<number, MarketPr
   const prices: Record<string, number | null> = {};
   for (let start = 0; start < passcodes.length; start += 50) {
     const chunk = passcodes.slice(start, start + 50);
-    Object.assign(prices, await cached(`cardmarket:ygoprodeck:${chunk.join(',')}`, async () => {
-      const response = await fetch(`https://db.ygoprodeck.com/api/v7/cardinfo.php?id=${chunk.join(',')}`, { headers: { Accept: 'application/json' } });
-      if (!response.ok) return {};
+    Object.assign(prices, await cachedEach<number | null>('cardmarket:ygoprodeck:v2', chunk, async (missing) => {
+      const response = await fetch(`https://db.ygoprodeck.com/api/v7/cardinfo.php?id=${missing.join(',')}`, { headers: { Accept: 'application/json' } });
+      if (!response.ok) throw new Error(`YGOPRODeck ${response.status}`);
       const data = ((await response.json()) as { data?: { id: number; card_prices?: { cardmarket_price?: string }[] }[] }).data ?? [];
       return Object.fromEntries(data.map((card) => [String(card.id), toNumber(card.card_prices?.[0]?.cardmarket_price)]));
     }, 12 * HOUR).catch(() => ({})));

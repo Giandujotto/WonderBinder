@@ -7,6 +7,9 @@ import { scryfallFuzzyName, scryfallPrinting, scryfallSetCodes } from '../catalo
 import type { CatalogCard } from '../catalog/types';
 import { ensureYugiohIndex, findYugiohPrintBySetNumber, searchYugiohIndex } from '../catalog/yugiohIndex';
 import type { OcrLine } from './ocr';
+import { collectorNumbers, guessName, readMagicSetLine, readOnePieceCode, readYugiohCode } from './codes';
+
+export { guessName } from './codes';
 
 export type ScanResult =
   /** The exact card (and, when a code was read, the exact printing). */
@@ -22,31 +25,16 @@ export type ScanResult =
   /** Nothing certain: the best text to search for, possibly empty. */
   | { kind: 'query'; query: string };
 
-/** Digits that OCR often reads as letters. */
-const digits = (value: string) => value.replace(/[Oo]/g, '0').replace(/[Il|]/g, '1').replace(/S/g, '5').replace(/B/g, '8');
-
-/** The card name is printed at the top: the highest line made mostly of letters. */
-export function guessName(lines: OcrLine[]): string {
-  const candidates = [...lines]
-    .sort((a, b) => a.top - b.top)
-    .map((line) => line.text.replace(/[^\p{L}\p{N}\s',.\-!&:]/gu, '').trim())
-    .filter((text) => text.length >= 3 && (text.match(/\p{L}/gu)?.length ?? 0) >= text.length * 0.6);
-  return candidates[0] ?? '';
-}
-
 // --- Yu-Gi-Oh!: set number under the artwork, e.g. "MAMS-IT040" or "LOB-005" ---------------
-
-/** Region letters in a Yu-Gi-Oh! set number, e.g. MAMS-IT040. */
-const YUGIOH_LANGUAGES: Record<string, string> = { IT: 'it', EN: 'en', E: 'en', DE: 'de', G: 'de', FR: 'fr', F: 'fr', SP: 'es', S: 'es', PT: 'pt', P: 'pt', JP: 'ja' };
 
 async function identifyYugioh(db: SQLiteDatabase, lines: OcrLine[], name: string): Promise<ScanResult> {
   const hasIndex = await ensureYugiohIndex(db);
   if (hasIndex) {
     for (const line of lines) {
-      const match = line.text.toUpperCase().replace(/\s+/g, '').match(/([A-Z0-9]{2,5})[-–]([A-Z]{1,2})?([0-9OISB]{3})/);
-      if (!match) continue;
-      const found = await findYugiohPrintBySetNumber(db, match[1], match[2] ?? '', digits(match[3]));
-      if (found) return { kind: 'card', card: found, via: 'code', language: YUGIOH_LANGUAGES[match[2] ?? ''], confirm: false };
+      const code = readYugiohCode(line.text);
+      if (!code) continue;
+      const found = await findYugiohPrintBySetNumber(db, code.set, code.region, code.number);
+      if (found) return { kind: 'card', card: found, via: 'code', language: code.language, confirm: false };
     }
     if (name) {
       const rows = await searchYugiohIndex(db, name, 5);
@@ -77,12 +65,6 @@ async function identifyYugioh(db: SQLiteDatabase, lines: OcrLine[], name: string
 
 // --- Magic: collector number and "DMU • IT" at the bottom left (cards since 2014) ----------
 
-/** Language codes printed next to the set code, mapped to Scryfall's. */
-const MAGIC_LANGUAGES: Record<string, string> = {
-  EN: 'en', IT: 'it', '1T': 'it', LT: 'it', DE: 'de', FR: 'fr', ES: 'es', SP: 'es', PT: 'pt',
-  JP: 'ja', JA: 'ja', RU: 'ru', KO: 'ko', CS: 'zhs', CT: 'zht',
-};
-const MAGIC_SET_LINE = /([A-Z0-9]{3,5})\s*[^A-Z0-9\s]{0,2}\s*(EN|IT|1T|LT|DE|FR|ES|SP|PT|JP|JA|RU|KO|CS|CT)\b/;
 /** Characters OCR swaps inside set codes. */
 const LOOKALIKES: Record<string, string> = { O: '0', '0': 'O', I: '1', '1': 'I', S: '5', '5': 'S', B: '8', '8': 'B', Z: '2', '2': 'Z' };
 
@@ -107,27 +89,6 @@ async function realSetCode(read: string): Promise<string | null> {
   return null;
 }
 
-/** Collector numbers on the set line and the line above it: "0123", "123/269", "R 0123". */
-function collectorNumbers(lines: OcrLine[], setLine: OcrLine, setText: string): string[] {
-  const height = Math.max(setLine.height, 8);
-  const nearby = lines
-    .filter((line) => line === setLine || (line.top < setLine.top && setLine.top - line.top <= height * 3.2 && Math.abs(line.left - setLine.left) <= height * 8))
-    .sort((a, b) => (a === setLine ? 1 : b === setLine ? -1 : b.top - a.top));
-  const numbers: string[] = [];
-  for (const line of nearby) {
-    const text = (line === setLine ? line.text.toUpperCase().replace(setText, ' ') : line.text.toUpperCase());
-    // "123/269": the number before the slash is the collector number.
-    const slashed = text.match(/([0-9OISB]{1,4})\s*\/\s*[0-9OISB]{1,4}/);
-    const tokens = slashed ? [slashed[1]] : text.split(/[\s/]+/);
-    for (const token of tokens) {
-      if (!/^[0-9OISB]{1,4}$/.test(token) || !/[0-9]/.test(token)) continue;
-      const number = String(Number(digits(token)));
-      if (number !== '0' && number !== 'NaN' && !numbers.includes(number)) numbers.push(number);
-    }
-  }
-  return numbers.slice(0, 3);
-}
-
 /** Lookups already made, so the same card in front of the camera does not call Scryfall again. */
 const printingLookups = new Map<string, Promise<CatalogCard | null>>();
 function printing(set: string, number: string, lang: string) {
@@ -146,12 +107,12 @@ function printing(set: string, number: string, lang: string) {
 async function identifyMagic(lines: OcrLine[], name: string): Promise<ScanResult> {
   // Lowest lines first: the code is at the bottom, and the rules text can contain look-alikes.
   for (const line of [...lines].sort((a, b) => b.top - a.top)) {
-    const match = line.text.toUpperCase().match(MAGIC_SET_LINE);
-    if (!match) continue;
-    const set = await realSetCode(match[1]);
+    const code = readMagicSetLine(line.text);
+    if (!code) continue;
+    const set = await realSetCode(code.set);
     if (!set) continue;
-    const language = MAGIC_LANGUAGES[match[2]];
-    for (const number of collectorNumbers(lines, line, match[0])) {
+    const { language } = code;
+    for (const number of collectorNumbers(lines, line, code.matched)) {
       const card = await printing(set, number, language);
       if (!card) continue;
       // The code gives printing and language. The name only double-checks the number:
@@ -181,10 +142,8 @@ function nameMatches(card: CatalogCard, name: string) {
 
 async function identifyOnePiece(lines: OcrLine[], name: string): Promise<ScanResult> {
   for (const line of lines) {
-    const match = line.text.toUpperCase().replace(/\s+/g, '').match(/\b((?:OP|ST|EB|PRB)[0-9OI]{2}|P)[-–]([0-9OISB]{3})\b/);
-    if (!match) continue;
-    const prefix = match[1] === 'P' ? 'P' : `${match[1].slice(0, -2)}${digits(match[1].slice(-2))}`;
-    const code = `${prefix}-${digits(match[2])}`;
+    const code = readOnePieceCode(line.text);
+    if (!code) continue;
     const found = (await onepieceProvider.search(code).catch(() => [])).find((card) => card.collectorNumber === code);
     if (found) return { kind: 'card', card: found, via: 'code', confirm: false };
   }

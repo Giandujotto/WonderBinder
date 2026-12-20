@@ -1,9 +1,10 @@
-import { useCallback, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import { router, useFocusEffect } from 'expo-router';
 import { useSQLiteContext } from 'expo-sqlite';
 import { SafeAreaView } from 'react-native-safe-area-context';
-import { Pressable, ScrollView, StyleSheet, Text, useWindowDimensions, View } from 'react-native';
+import { Image, Pressable, ScrollView, StyleSheet, Text, useWindowDimensions, View } from 'react-native';
 import { BinderCard, GAMES, listCards, type Game } from '../src/db/cards';
+import { getCardmarketPrices, type MarketPrice } from '../src/catalog/cardmarket';
 import { CardArt, GameEmblem, IconButton } from '../src/components/ui';
 import { colors, radius, type } from '../src/theme';
 
@@ -12,21 +13,43 @@ export default function HomeScreen() {
   const [cards, setCards] = useState<BinderCard[]>([]);
   const { width } = useWindowDimensions();
   const tileWidth = (Math.min(width, 520) - 40 - 12) / 2;
+  const [marketPrices, setMarketPrices] = useState<Record<number, MarketPrice> | null>(null);
 
   useFocusEffect(useCallback(() => {
     void listCards(db).then(setCards);
   }, [db]));
 
+  // Cardmarket prices (no token needed); each card's price is cached, so this is cheap after the first time.
+  const priceKey = cards.map((card) => `${card.id}:${card.externalId}:${card.foil}`).join('|');
+  useEffect(() => {
+    let active = true;
+    if (!cards.length) return undefined;
+    void getCardmarketPrices(cards).then((found) => { if (active) setMarketPrices(found); }).catch(() => undefined);
+    return () => { active = false; };
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- priceKey captures the relevant card fields.
+  }, [priceKey]);
+
   const stats = useMemo(() => {
-    const byGame = new Map<string, { copies: number; recent: BinderCard[] }>(GAMES.map((game) => [game.id, { copies: 0, recent: [] }]));
+    const byGame = new Map<string, { copies: number; recent: BinderCard[]; value: number; priced: boolean }>(
+      GAMES.map((game) => [game.id, { copies: 0, recent: [], value: 0, priced: false }]),
+    );
+    let value = 0;
+    let priced = false;
     for (const card of cards) {
       const entry = byGame.get(card.game);
       if (!entry) continue;
       entry.copies += card.quantity;
       if (entry.recent.length < 3 && card.imageUri) entry.recent.push(card);
+      const price = marketPrices?.[card.id]?.price;
+      if (price != null) {
+        entry.value += price * card.quantity;
+        entry.priced = true;
+        value += price * card.quantity;
+        priced = true;
+      }
     }
-    return { byGame, total: cards.reduce((sum, card) => sum + card.quantity, 0), unique: cards.length };
-  }, [cards]);
+    return { byGame, total: cards.reduce((sum, card) => sum + card.quantity, 0), unique: cards.length, value: priced ? value : null };
+  }, [cards, marketPrices]);
 
   const activeBinders = GAMES.filter((g) => (stats.byGame.get(g.id)?.copies ?? 0) > 0).length;
 
@@ -34,10 +57,7 @@ export default function HomeScreen() {
     <SafeAreaView style={styles.safeArea} edges={['top', 'bottom']}>
       <ScrollView contentContainerStyle={styles.content} showsVerticalScrollIndicator={false}>
         <View style={styles.topBar}>
-          <View style={styles.logo}>
-            <View style={styles.logoBack} />
-            <View style={styles.logoFront}><Text style={styles.logoLetter}>W</Text></View>
-          </View>
+          <Image source={require('../assets/icon.png')} style={styles.logo} accessibilityIgnoresInvertColors />
           <Text style={styles.brand}>WonderBinder</Text>
           <IconButton label="⚙" accessibilityLabel="Impostazioni e integrazioni" onPress={() => router.push('/cardtrader')} />
         </View>
@@ -49,13 +69,20 @@ export default function HomeScreen() {
             <Text style={styles.heroUnit}>{stats.total === 1 ? 'carta' : 'carte'}</Text>
           </View>
           <Text style={type.caption}>{stats.unique} {stats.unique === 1 ? 'carta diversa' : 'carte diverse'} in {activeBinders} {activeBinders === 1 ? 'raccoglitore' : 'raccoglitori'} · tutto salvato sul telefono</Text>
+          {stats.value !== null && (
+            <View style={styles.heroValue}>
+              <Text style={styles.heroValueLabel}>Valore stimato</Text>
+              <Text style={styles.heroValueAmount}>{euro(stats.value)}</Text>
+              <Text style={styles.heroValueSource}>Cardmarket</Text>
+            </View>
+          )}
         </View>
 
         <Text style={[type.heading, styles.sectionTitle]}>Raccoglitori</Text>
         <View style={styles.grid}>
           {GAMES.map((game) => {
             const entry = stats.byGame.get(game.id)!;
-            return <BinderTile key={game.id} game={game} width={tileWidth} copies={entry.copies} recent={entry.recent} />;
+            return <BinderTile key={game.id} game={game} width={tileWidth} copies={entry.copies} recent={entry.recent} value={entry.priced ? entry.value : null} />;
           })}
         </View>
       </ScrollView>
@@ -63,7 +90,11 @@ export default function HomeScreen() {
   );
 }
 
-function BinderTile({ game, width, copies, recent }: { game: Game; width: number; copies: number; recent: BinderCard[] }) {
+function euro(value: number) {
+  return `€ ${value.toLocaleString('it-IT', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+}
+
+function BinderTile({ game, width, copies, recent, value }: { game: Game; width: number; copies: number; recent: BinderCard[]; value: number | null }) {
   const artWidth = width * 0.42;
   return (
     <Pressable
@@ -97,6 +128,7 @@ function BinderTile({ game, width, copies, recent }: { game: Game; width: number
           <Text style={[styles.tileCount, { color: game.color }]}>{copies}</Text>
           <Text style={styles.tileCountLabel}>{copies === 1 ? 'carta' : 'carte'}</Text>
         </View>
+        {value !== null && <Text style={styles.tileValue} numberOfLines={1}>{euro(value)}</Text>}
       </View>
     </Pressable>
   );
@@ -106,14 +138,16 @@ const styles = StyleSheet.create({
   safeArea: { flex: 1, backgroundColor: colors.background },
   content: { paddingHorizontal: 20, paddingBottom: 32, width: '100%', maxWidth: 520, alignSelf: 'center' },
   topBar: { flexDirection: 'row', alignItems: 'center', gap: 12, paddingTop: 8 },
-  logo: { width: 44, height: 44, borderRadius: radius.md, backgroundColor: colors.surface, alignItems: 'center', justifyContent: 'center', overflow: 'hidden' },
-  logoBack: { position: 'absolute', width: 20, height: 28, borderRadius: 4, backgroundColor: '#F2A28F55', transform: [{ rotate: '16deg' }, { translateX: 5 }] },
-  logoFront: { width: 20, height: 28, borderRadius: 4, backgroundColor: colors.accent, alignItems: 'center', justifyContent: 'center', transform: [{ rotate: '-8deg' }] },
-  logoLetter: { color: colors.accentInk, fontSize: 14, fontWeight: '900', fontStyle: 'italic' },
+  logo: { width: 44, height: 44, borderRadius: radius.md },
   brand: { flex: 1, color: colors.text, fontSize: 20, fontWeight: '900', letterSpacing: -0.3 },
   hero: { marginTop: 28, marginBottom: 30, padding: 20, borderRadius: radius.xl, backgroundColor: colors.surface, borderWidth: 1, borderColor: colors.border },
   heroNumbers: { flexDirection: 'row', alignItems: 'baseline', gap: 8, marginTop: 6, marginBottom: 6 },
   heroTotal: { color: colors.text, fontSize: 52, fontWeight: '900', letterSpacing: -1.5 },
+  heroValue: { flexDirection: 'row', alignItems: 'baseline', gap: 8, marginTop: 14, paddingTop: 14, borderTopWidth: 1, borderTopColor: colors.border },
+  heroValueLabel: { color: colors.textSecondary, fontSize: 13, fontWeight: '700' },
+  heroValueAmount: { flex: 1, color: colors.accent, fontSize: 22, fontWeight: '900' },
+  heroValueSource: { color: colors.muted, fontSize: 12 },
+  tileValue: { color: colors.textSecondary, fontSize: 13, fontWeight: '700', marginTop: 2 },
   heroUnit: { color: colors.textSecondary, fontSize: 18, fontWeight: '700' },
   sectionTitle: { marginBottom: 14 },
   grid: { flexDirection: 'row', flexWrap: 'wrap', gap: 12 },

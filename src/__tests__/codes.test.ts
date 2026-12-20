@@ -1,0 +1,48 @@
+import { describe, expect, it } from '@jest/globals';
+import { collectorNumbers, readMagicSetLine, readOnePieceCode, readYugiohCode } from '../scanner/codes';
+import type { OcrLine } from '../scanner/ocr';
+
+const line = (text: string, top: number, left = 10, height = 12): OcrLine => ({ text, top, left, height });
+
+describe('Magic', () => {
+  it('reads set and language from the bottom-left line', () => {
+    expect(readMagicSetLine('DMU • IT  Artist Name')).toEqual({ set: 'DMU', language: 'it', matched: 'DMU • IT' });
+    expect(readMagicSetLine('M21 · EN')?.language).toBe('en');
+    expect(readMagicSetLine('MH3 1T')?.language).toBe('it');
+    expect(readMagicSetLine('Lightning Bolt')).toBeNull();
+  });
+
+  it('takes the collector number from the line above the set code', () => {
+    const setLine = line('DMU • IT', 500);
+    const lines = [line('Creatura — Elfo', 300), line('2/2', 470, 300), line('0123 C', 486), setLine];
+    expect(collectorNumbers(lines, setLine, 'DMU • IT')).toEqual(['123']);
+  });
+
+  it('reads "123/269" as number 123 and fixes look-alike digits', () => {
+    const setLine = line('M21 • EN', 500);
+    expect(collectorNumbers([line('l23/274 R', 486), setLine], setLine, 'M21 • EN')).toEqual(['123']);
+    expect(collectorNumbers([line('O45 U', 486), setLine], setLine, 'M21 • EN')).toEqual(['45']);
+  });
+
+  it('ignores numbers far from the set line, such as power and toughness', () => {
+    const setLine = line('DMU • IT', 500);
+    expect(collectorNumbers([line('4/4', 200, 300), line('0099 R', 486), setLine], setLine, 'DMU • IT')).toEqual(['99']);
+  });
+});
+
+describe('Yu-Gi-Oh!', () => {
+  it('reads set, region, number and language', () => {
+    expect(readYugiohCode('MAMS-IT040')).toEqual({ set: 'MAMS', region: 'IT', number: '040', language: 'it' });
+    expect(readYugiohCode('LOB-005')).toEqual({ set: 'LOB', region: '', number: '005', language: undefined });
+    expect(readYugiohCode('MAMS - EN O4O')?.number).toBe('040');
+  });
+});
+
+describe('One Piece', () => {
+  it('reads the card code, also with O read for 0', () => {
+    expect(readOnePieceCode('OP01-024')).toBe('OP01-024');
+    expect(readOnePieceCode('OPO1-O24')).toBe('OP01-024');
+    expect(readOnePieceCode('ST10 - 005')).toBe('ST10-005');
+    expect(readOnePieceCode('Monkey D. Luffy')).toBeNull();
+  });
+});

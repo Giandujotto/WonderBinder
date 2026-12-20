@@ -2,6 +2,7 @@ import type { SQLiteDatabase } from 'expo-sqlite';
 import { File } from 'expo-file-system';
 import { Platform } from 'react-native';
 import { initializeYugiohIndexTables } from '../catalog/yugiohIndex';
+import { forgetCardInGroups, initializeGroupTables, moveGroupMemberships } from './groups';
 
 export const GAMES = [
   { id: 'magic', label: 'Magic', fullLabel: 'Magic: The Gathering', shortLabel: 'MTG', color: '#8FD3C1', surface: '#1E2B2A', border: '#2F4643', symbol: '✦' },
@@ -150,6 +151,7 @@ export async function initializeDatabase(db: SQLiteDatabase) {
       created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
     );
     CREATE INDEX IF NOT EXISTS cards_game_index ON cards(game);
+    CREATE INDEX IF NOT EXISTS cards_game_created_index ON cards(game, created_at);
   `);
   const columns = await db.getAllAsync<{ name: string }>('PRAGMA table_info(cards)');
   const existingColumns = new Set(columns.map((column) => column.name));
@@ -166,11 +168,15 @@ export async function initializeDatabase(db: SQLiteDatabase) {
   ]) {
     if (!existingColumns.has(name)) await db.execAsync(`ALTER TABLE cards ADD COLUMN ${name} ${definition}`);
   }
+  await initializeGroupTables(db);
   await initializeYugiohIndexTables(db);
 }
 
-export async function listCards(db: SQLiteDatabase): Promise<BinderCard[]> {
-  const rows = await db.getAllAsync<CardRow>('SELECT * FROM cards ORDER BY created_at DESC, id DESC');
+/** All cards, newest first; with a game, only that binder's. */
+export async function listCards(db: SQLiteDatabase, game?: GameId): Promise<BinderCard[]> {
+  const rows = game
+    ? await db.getAllAsync<CardRow>('SELECT * FROM cards WHERE game = ? ORDER BY created_at DESC, id DESC', game)
+    : await db.getAllAsync<CardRow>('SELECT * FROM cards ORDER BY created_at DESC, id DESC');
   return rows.map(mapCard);
 }
 
@@ -267,6 +273,7 @@ export async function updateCard(db: SQLiteDatabase, card: BinderCard): Promise<
   const same = await findSameCopy(db, card, card.id);
   if (same) {
     await db.runAsync('UPDATE cards SET quantity = quantity + ? WHERE id = ?', card.quantity, same.id);
+    await moveGroupMemberships(db, card.id, same.id);
     await removeCard(db, card.id);
     if (card.imageUri && card.imageUri !== same.imageUri) deleteLocalImage(card.imageUri);
     return same.id;
@@ -288,6 +295,7 @@ export async function updateCard(db: SQLiteDatabase, card: BinderCard): Promise<
 export async function removeCard(db: SQLiteDatabase, id: number): Promise<void> {
   const card = await getCard(db, id);
   await db.runAsync('DELETE FROM cards WHERE id = ?', id);
+  await forgetCardInGroups(db, id);
   if (card?.imageUri) deleteLocalImage(card.imageUri);
 }
 

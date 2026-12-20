@@ -30,12 +30,14 @@ La prima esecuzione può chiedere di configurare/collegare il progetto EAS e le 
 ## Funzionalità
 
 - Collezione locale su SQLite: nome italiano e inglese, set, numero, rarità, lingua della copia, quantità e condizione (M → PO).
-- Home con un raccoglitore per gioco (Magic, Yu-Gi-Oh!, One Piece, Pokémon): ogni riquadro mostra le ultime carte aggiunte.
+- Home con un raccoglitore per gioco (Magic, Yu-Gi-Oh!, One Piece, Pokémon): ogni riquadro mostra le ultime carte aggiunte e il valore stimato (prezzi Cardmarket), con il totale della collezione in alto.
 - Raccoglitore con ricerca (anche per nome inglese o numero), filtri per rarità, set, tipo e, per Magic, colore; vista griglia o elenco. Tocca per modificare, tieni premuto per rimuovere (l'immagine salvata viene cancellata).
 - Aggiunta carta: cerca per nome in italiano o inglese, poi scegli set e versione; in alternativa inserimento manuale.
 - Scanner continuo (pulsante ◎): inquadra le carte una dopo l'altra, senza premere nulla, finché non tocchi "Fine". Le riconosce dal testo stampato, sul telefono e offline: Yu-Gi-Oh! dal codice del set (es. MAMS-IT040), Magic da set e numero in basso a sinistra (es. DMU • IT, 0123) o dal nome, One Piece dal codice (es. OP01-024), Pokémon dal nome. Poi un riepilogo permette di correggere set, versione, lingua, condizione, finitura e quantità prima di inserirle tutte insieme. Le foto non vengono salvate: nel raccoglitore va l'immagine del catalogo.
 - Lingua della copia scelta all'inserimento; in modifica set e versione si scelgono solo dal catalogo (il numero non si scrive a mano).
-- Filtri per rarità, set, colore (Magic e One Piece), tipo e famiglia (One Piece).
+- Filtri per rarità e colore a pulsanti; set, tipo e sottotipo (famiglia per One Piece, tipo mostro per Yu-Gi-Oh!) in menù a tendina con il numero di carte.
+- Ordinamento per data, nome, prezzo, set o numero; quantità +/− nella vista elenco; selezione multipla tenendo premuta una carta. Una copia identica già presente aumenta la quantità invece di creare una nuova riga.
+- Deck e gruppi dentro ogni raccoglitore: si creano con "＋ Nuovo", si riempiono dalla selezione multipla ("Aggiungi a…") o dalla scheda della carta. Una carta può stare in più deck o gruppi, ognuno con le sue copie; nei deck l'app indica quante copie mancano rispetto a quelle possedute. Eliminare un deck non toglie le carte dal raccoglitore.
 
 ## Cataloghi (gratuiti, senza chiavi)
 
@@ -52,7 +54,7 @@ Le risposte vengono memorizzate sul dispositivo per 24 ore.
 
 YGOPRODeck non ha i nomi italiani delle carte recenti, quindi l'app usa un indice compatto (circa 3 MB, 0,9 MB compresso) aggiornato una volta al mese (il giorno 1) da `.github/workflows/yugioh-index.yml` con `scripts/build-yugioh-index.mjs` e pubblicato sul branch `ygo-data`.
 
-- L'app lo scarica da `EXPO_PUBLIC_YGO_INDEX_URL` (vedi `src/catalog/config.ts`), lo salva in SQLite e lo aggiorna ogni 3 giorni.
+- L'app lo scarica da `EXPO_PUBLIC_YGO_INDEX_URL` (vedi `src/catalog/config.ts`), lo salva in SQLite e controlla se c'è un indice nuovo ogni 7 giorni.
 - **L'URL deve essere pubblico.** Con il repository privato `raw.githubusercontent.com` non è raggiungibile: pubblica il branch `ygo-data` in un repository pubblico (o su un altro host) e imposta l'URL in un file `.env`.
 - Finché l'indice non è disponibile la ricerca usa YGOPRODeck online (meno nomi italiani recenti).
 - Per generarlo a mano: `node scripts/build-yugioh-index.mjs` (scarica il dump, ~160 MB, e scrive `ygo-index.json`).
@@ -65,10 +67,13 @@ YGOPRODeck non ha i nomi italiani delle carte recenti, quindi l'app usa un indic
 
 Con un token personale CardTrader (Impostazioni ⚙ nella home) i raccoglitori mostrano il prezzo dell’offerta più simile alla tua copia: stessa lingua, poi condizione più vicina, poi stessa finitura (foil/normale); se non ce ne sono, inglese e poi altre lingue. Fra offerte ugualmente simili vale la più economica; le copie gradate sono escluse. Quando l’offerta differisce, il prezzo è marcato con ≈ e la vista elenco dice cosa cambia (es. “inglese · SP”). Per Magic la stampa è riconosciuta esattamente tramite l’id Scryfall. Il token resta cifrato sul dispositivo. Non si fa scraping di marketplace.
 
+I prezzi restano salvati sul telefono (CardTrader 6 ore, Cardmarket 12 ore, una voce per carta): aggiungendo una carta si scarica solo il suo prezzo, e CardTrader scarica al massimo due espansioni alla volta.
+
 ## Verifiche
 
 ```bash
 npm run typecheck
 npm run lint
+npm test
 npx expo-doctor
 ```

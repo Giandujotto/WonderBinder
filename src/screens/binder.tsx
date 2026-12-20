@@ -10,6 +10,9 @@ import { getCardmarketPrices, type MarketPrice } from '../catalog/cardmarket';
 import { normalizeText } from '../catalog/cache';
 import { CardArt, Chip, IconButton, ScreenHeader } from '../components/ui';
 import { Dropdown } from '../components/Dropdown';
+import { AddToGroupPanel, GroupBar, groupLabel } from '../components/Groups';
+import { addCardsToGroup, createGroup, deleteGroup, listGroupContents, listGroups, removeCardsFromGroup, setGroupQuantity, updateGroup, type CardGroup, type GroupContents, type GroupKind } from '../db/groups';
+import { typesOf } from '../catalog/cardTypes';
 import { colors, radius, type } from '../theme';
 
 const MAGIC_COLORS = [
@@ -22,65 +25,7 @@ const ONEPIECE_COLORS: Record<string, string> = {
   Red: 'Rosso', Green: 'Verde', Blue: 'Blu', Purple: 'Viola', Black: 'Nero', Yellow: 'Giallo',
 };
 
-/** Magic card types and supertypes in Italian, so English and Italian copies end up under the same entry. */
-const MAGIC_TYPES: Record<string, string> = {
-  Creature: 'Creatura', Instant: 'Istantaneo', Sorcery: 'Stregoneria', Artifact: 'Artefatto', Enchantment: 'Incantesimo',
-  Land: 'Terra', Planeswalker: 'Planeswalker', Battle: 'Battaglia', Kindred: 'Tribale', Tribal: 'Tribale', Tribale: 'Tribale',
-  Legendary: 'Leggendario', Leggendaria: 'Leggendario', Basic: 'Base', Snow: 'Innevato', Innevata: 'Innevato',
-  World: 'Mondo', Token: 'Pedina', Conspiracy: 'Cospirazione', Dungeon: 'Dungeon',
-};
-
-/** Yu-Gi-Oh! monster kinds and Spell/Trap icons, in Italian. */
-const YUGIOH_TYPES: Record<string, string> = {
-  Effect: 'Effetto', Normal: 'Normale', Fusion: 'Fusione', Ritual: 'Rituale', Synchro: 'Synchro', Xyz: 'Xyz', Link: 'Link',
-  Pendulum: 'Pendulum', Flip: 'Scoperta', Tuner: 'Tuner', Union: 'Unione', Spirit: 'Spirito', Gemini: 'Gemello', Toon: 'Toon',
-  Continuous: 'Continua', 'Quick-Play': 'Rapida', Equip: 'Equipaggiamento', Field: 'Terreno', Counter: 'Contro',
-  Spell: 'Magia', Trap: 'Trappola', Monster: 'Mostro',
-};
-
 const SUBTYPE_LABEL: Record<string, string> = { magic: 'Sottotipo', onepiece: 'Famiglia', yugioh: 'Tipo mostro', pokemon: 'Stadio' };
-
-const split = (text: string | undefined, separator: RegExp) => text?.split(separator).map((value) => value.trim()).filter(Boolean) ?? [];
-
-/**
- * A card's main types ("Creatura", "Istantaneo", "Leader") and subtypes ("Zombie", "Straw Hat Crew", "Dragon"),
- * read from its type line the way each game writes it.
- */
-function typesOf(card: BinderCard): { types: string[]; subtypes: string[] } {
-  const line = card.typeLine;
-  if (!line) return { types: [], subtypes: [] };
-  switch (card.game) {
-    case 'magic': {
-      // "Creature — Zombie Wizard", or both faces: "Creature — Human // Creature — Werewolf".
-      const types: string[] = [];
-      const subtypes: string[] = [];
-      for (const face of line.split('//')) {
-        const [left, right] = face.split(/—|–| - /);
-        types.push(...split(left, /\s+/).map((word) => MAGIC_TYPES[word] ?? word));
-        subtypes.push(...split(right, /\s+/));
-      }
-      return { types: [...new Set(types)], subtypes: [...new Set(subtypes)] };
-    }
-    case 'onepiece': {
-      // "Character · Straw Hat Crew/Supernovas"
-      const [kind, ...rest] = line.split('·');
-      return { types: split(kind, /\//), subtypes: split(rest.join('·'), /\//) };
-    }
-    case 'yugioh': {
-      // Monsters: "Spellcaster / Fusion / Effect" (or "… / Effect Monster"); Spells and Traps: "Continuous".
-      const parts = split(line, /\//).map((part) => part.replace(/\s+(Monster|Card)$/, ''));
-      const translate = (part: string) => YUGIOH_TYPES[part] ?? part;
-      return parts.length > 1
-        ? { types: parts.slice(1).map(translate), subtypes: [parts[0]] }
-        : { types: parts.map(translate), subtypes: [] };
-    }
-    default: {
-      // Pokémon: "Pokemon · Stage1 · Fire"
-      const [kind, stage] = split(line, /·/);
-      return { types: kind ? [kind] : [], subtypes: stage ? [stage] : [] };
-    }
-  }
-}
 
 type PriceSource = 'cardmarket' | 'cardtrader';
 
@@ -119,7 +64,12 @@ export default function BinderScreen() {
   const params = useLocalSearchParams<{ game?: string }>();
   const game = getGame(params.game);
   const { width } = useWindowDimensions();
-  const [cards, setCards] = useState<BinderCard[]>([]);
+  const [allCards, setAllCards] = useState<BinderCard[]>([]);
+  const [groups, setGroups] = useState<CardGroup[]>([]);
+  const [groupContents, setGroupContents] = useState<Map<number, GroupContents>>(() => new Map());
+  const [activeGroupId, setActiveGroupId] = useState<number | null>(null);
+  const [showAddTo, setShowAddTo] = useState(false);
+  const [notice, setNotice] = useState<string | null>(null);
   const [query, setQuery] = useState('');
   const [viewMode, setViewMode] = useState<'grid' | 'list'>('grid');
   const [showFilters, setShowFilters] = useState(false);
@@ -158,25 +108,79 @@ export default function BinderScreen() {
   const tileWidth = Math.floor((contentWidth - gap * (columns - 1)) / columns);
 
   const refresh = useCallback(async () => {
-    const all = await listCards(db);
-    setCards(all.filter((card) => card.game === game.id));
+    const [found, foundGroups, contents] = await Promise.all([listCards(db, game.id), listGroups(db, game.id), listGroupContents(db, game.id)]);
+    setAllCards(found);
+    setGroups(foundGroups);
+    setGroupContents(contents);
   }, [db, game.id]);
+
+  const activeGroup = groups.find((group) => group.id === activeGroupId) ?? null;
+  const isDeck = activeGroup?.kind === 'deck';
+  /**
+   * The cards on screen: the whole binder, or the cards of the open deck/group with the copies it
+   * holds (`owned` keeps the copies in the collection, to show what a deck is missing).
+   */
+  const cards = useMemo<ShownCard[]>(() => {
+    if (!activeGroup) return allCards;
+    const contents = groupContents.get(activeGroup.id);
+    if (!contents) return [];
+    return allCards
+      .filter((card) => contents.has(card.id))
+      .map((card) => ({ ...card, quantity: contents.get(card.id) ?? 1, owned: card.quantity }));
+  }, [allCards, activeGroup, groupContents]);
+  const missingCopies = isDeck ? cards.reduce((sum, card) => sum + Math.max(0, card.quantity - (card.owned ?? card.quantity)), 0) : 0;
+
+  const showNotice = (text: string) => {
+    setNotice(text);
+    setTimeout(() => setNotice((current) => (current === text ? null : current)), 3500);
+  };
+  const createNewGroup = async (value: { name: string; kind: GroupKind }) => {
+    const id = await createGroup(db, game.id, value.name, value.kind);
+    await refresh();
+    return id;
+  };
+  const addSelectionTo = async (groupId: number, name: string) => {
+    const chosen = allCards.filter((card) => selection.has(card.id));
+    await addCardsToGroup(db, groupId, chosen.map((card) => ({ id: card.id, quantity: card.quantity })));
+    setShowAddTo(false);
+    setSelection(new Set());
+    await refresh();
+    showNotice(`${chosen.length} ${chosen.length === 1 ? 'carta aggiunta' : 'carte aggiunte'} a «${name}»`);
+  };
 
   useFocusEffect(useCallback(() => { void refresh(); }, [refresh]));
 
-  const facets = useMemo(() => ({
-    rarities: [...new Set(cards.map((card) => card.rarity).filter((v): v is string => Boolean(v)))].sort(),
-    expansions: [...new Set(cards.map((card) => card.setName).filter((v): v is string => Boolean(v)))].sort(),
-    types: [...new Set(cards.flatMap((card) => typesOf(card).types))].sort((a, b) => a.localeCompare(b)),
-    colors: [...new Set(cards.flatMap((card) => card.colors ?? []))].sort(),
-    families: [...new Set(cards.flatMap((card) => typesOf(card).subtypes))].sort((a, b) => a.localeCompare(b)),
-  }), [cards]);
+  // Types and search text worked out once per card, not at every keystroke or filter change.
+  const details = useMemo(() => new Map(cards.map((card) => [card.id, {
+    ...typesOf(card),
+    haystack: [card.name, card.nameEn, card.nameIt, card.setName, card.collectorNumber].map(normalizeText).join('\n'),
+  }])), [cards]);
+  const detailsOf = useCallback((card: BinderCard) => details.get(card.id) ?? { types: [], subtypes: [], haystack: '' }, [details]);
+
+  const facets = useMemo(() => {
+    const counts = { set: new Map<string, number>(), type: new Map<string, number>(), subtype: new Map<string, number>() };
+    const add = (map: Map<string, number>, value: string) => map.set(value, (map.get(value) ?? 0) + 1);
+    for (const card of cards) {
+      if (card.setName) add(counts.set, card.setName);
+      detailsOf(card).types.forEach((value) => add(counts.type, value));
+      detailsOf(card).subtypes.forEach((value) => add(counts.subtype, value));
+    }
+    const sorted = (map: Map<string, number>) => [...map.keys()].sort((a, b) => a.localeCompare(b));
+    return {
+      counts,
+      rarities: [...new Set(cards.map((card) => card.rarity).filter((v): v is string => Boolean(v)))].sort(),
+      expansions: sorted(counts.set),
+      types: sorted(counts.type),
+      colors: [...new Set(cards.flatMap((card) => card.colors ?? []))].sort(),
+      families: sorted(counts.subtype),
+    };
+  }, [cards, detailsOf]);
 
   // With a type chosen, only its subtypes (e.g. creature types for "Creatura").
   const subtypes = useMemo(() => cardType === 'all'
     ? facets.families
-    : [...new Set(cards.filter((card) => typesOf(card).types.includes(cardType)).flatMap((card) => typesOf(card).subtypes))].sort((a, b) => a.localeCompare(b)),
-  [cards, cardType, facets.families]);
+    : [...new Set(cards.filter((card) => detailsOf(card).types.includes(cardType)).flatMap((card) => detailsOf(card).subtypes))].sort((a, b) => a.localeCompare(b)),
+  [cards, cardType, facets.families, detailsOf]);
 
   const colorOptions = game.id === 'magic'
     ? MAGIC_COLORS
@@ -187,33 +191,33 @@ export default function BinderScreen() {
   const filtered = useMemo(() => {
     const q = normalizeText(query);
     return cards.filter((card) => {
-      const haystack = [card.name, card.nameEn, card.nameIt, card.setName, card.collectorNumber].map(normalizeText).join('\n');
-      return (!q || haystack.includes(q))
+      const info = detailsOf(card);
+      return (!q || info.haystack.includes(q))
         && (rarity === 'all' || card.rarity === rarity)
         && (expansion === 'all' || card.setName === expansion)
         && (color === 'all' || card.colors?.includes(color))
-        && (cardType === 'all' || typesOf(card).types.includes(cardType))
-        && (family === 'all' || typesOf(card).subtypes.includes(family));
+        && (cardType === 'all' || info.types.includes(cardType))
+        && (family === 'all' || info.subtypes.includes(family));
     });
-  }, [cards, query, rarity, expansion, color, cardType, family]);
+  }, [cards, query, rarity, expansion, color, cardType, family, detailsOf]);
 
   // Prices only when a CardTrader token is configured, and only when the set of cards changes.
-  const priceKey = cards.map((card) => `${card.id}:${card.setName}:${card.collectorNumber}:${card.language}:${card.condition}:${card.foil}`).join('|');
+  const priceKey = allCards.map((card) => `${card.id}:${card.setName}:${card.collectorNumber}:${card.language}:${card.condition}:${card.foil}`).join('|');
   useEffect(() => {
     let active = true;
     void (async () => {
-      if (!cards.length) {
+      if (!allCards.length) {
         if (active) { setPrices(null); setMarketPrices(null); }
         return;
       }
-      void getCardmarketPrices(cards).then((found) => { if (active) setMarketPrices(found); }).catch(() => undefined);
+      void getCardmarketPrices(allCards).then((found) => { if (active) setMarketPrices(found); }).catch(() => undefined);
       const token = await getCardTraderToken().catch(() => null);
       if (active) setHasCardTrader(Boolean(token));
       if (!token) {
         if (active) setPrices(null);
         return;
       }
-      const found = await getCardTraderPrices(cards).catch(() => null);
+      const found = await getCardTraderPrices(allCards).catch(() => null);
       if (active) setPrices(found);
     })();
     return () => { active = false; };
@@ -268,6 +272,11 @@ export default function BinderScreen() {
     else router.push({ pathname: '/add-card', params: { game: game.id, cardId: String(card.id) } });
   };
   const confirmRemove = (card: BinderCard) => {
+    if (activeGroup) {
+      // Out of the deck or group only: the card stays in the binder.
+      void setGroupQuantity(db, activeGroup.id, card.id, 0).then(refresh);
+      return;
+    }
     Alert.alert('Rimuovere la carta?', `“${card.name}” verrà tolta dal raccoglitore.`, [
       { text: 'Annulla', style: 'cancel' },
       { text: 'Rimuovi', style: 'destructive', onPress: async () => { await removeCard(db, card.id); await refresh(); } },
@@ -279,11 +288,25 @@ export default function BinderScreen() {
       return;
     }
     // Shown at once; the database follows.
-    setCards((current) => current.map((item) => (item.id === card.id ? { ...item, quantity: item.quantity + delta } : item)));
+    if (activeGroup) {
+      const groupId = activeGroup.id;
+      setGroupContents((current) => {
+        const next = new Map(current);
+        next.set(groupId, new Map(next.get(groupId)).set(card.id, card.quantity + delta));
+        return next;
+      });
+      await setGroupQuantity(db, groupId, card.id, card.quantity + delta);
+      return;
+    }
+    setAllCards((current) => current.map((item) => (item.id === card.id ? { ...item, quantity: item.quantity + delta } : item)));
     await setCardQuantity(db, card.id, card.quantity + delta);
   };
   const removeSelected = () => {
     const ids = [...selection];
+    if (activeGroup) {
+      void removeCardsFromGroup(db, activeGroup.id, ids).then(() => { clearSelection(); return refresh(); });
+      return;
+    }
     const copies = cards.filter((card) => selection.has(card.id)).reduce((sum, card) => sum + card.quantity, 0);
     Alert.alert(
       `Rimuovere ${ids.length} ${ids.length === 1 ? 'carta' : 'carte'}?`,
@@ -303,6 +326,18 @@ export default function BinderScreen() {
         right={<IconButton label="◎" tint={game.color} accessibilityLabel="Fotografa una carta" onPress={() => router.push({ pathname: '/camera', params: { game: game.id } })} />}
       />
 
+      {allCards.length > 0 && !selecting && (
+        <GroupBar
+          groups={groups}
+          activeId={activeGroup?.id ?? null}
+          color={game.color}
+          onSelect={(id) => { setActiveGroupId(id); clearSelection(); }}
+          onCreate={async (value) => { setActiveGroupId(await createNewGroup(value)); }}
+          onUpdate={async (id, value) => { await updateGroup(db, id, value.name, value.kind); await refresh(); }}
+          onDelete={async (id) => { await deleteGroup(db, id); setActiveGroupId(null); await refresh(); }}
+        />
+      )}
+
       <View style={[styles.summary, { backgroundColor: game.surface, borderColor: game.border }]}>
         <View style={styles.summaryStats}>
           <View style={styles.summaryStat}>
@@ -313,6 +348,12 @@ export default function BinderScreen() {
             <Text style={styles.summaryValue}>{cards.length}</Text>
             <Text style={type.caption}>diverse</Text>
           </View>
+          {isDeck && (
+            <View style={styles.summaryStat}>
+              <Text style={[styles.summaryValue, missingCopies > 0 && { color: colors.danger }]}>{missingCopies}</Text>
+              <Text style={type.caption}>{missingCopies === 1 ? 'mancante' : 'mancanti'}</Text>
+            </View>
+          )}
           {totalValue !== null && (
             <View style={styles.summaryStatWide}>
               <Text style={styles.summaryValue} numberOfLines={1}>{`${approximatePrices ? '≈ ' : ''}€${totalValue.toFixed(2)}`}</Text>
@@ -322,7 +363,7 @@ export default function BinderScreen() {
             </View>
           )}
         </View>
-        {hasCardTrader && cards.length > 0 && (
+        {hasCardTrader && allCards.length > 0 && (
           <View style={styles.sourceRow}>
             <Text style={type.caption}>Prezzi da</Text>
             <Chip label="Cardmarket" active={source === 'cardmarket'} color={game.color} onPress={() => choosePriceSource('cardmarket')} />
@@ -337,6 +378,8 @@ export default function BinderScreen() {
           <Text style={styles.addButtonText}>＋ Aggiungi carta</Text>
         </Pressable>
       </View>
+
+      {notice && <Text style={[styles.notice, { borderColor: game.color }]}>{notice}</Text>}
 
       {cards.length > 0 && (
         <>
@@ -359,16 +402,21 @@ export default function BinderScreen() {
 
           {selecting ? (
             <View style={[styles.selectionBar, { borderColor: game.color }]}>
-              <Text style={styles.selectionCount} numberOfLines={1}>{selection.size} {selection.size === 1 ? 'selezionata' : 'selezionate'}</Text>
+              <View style={styles.selectionTop}>
+                <Text style={styles.selectionCount} numberOfLines={1}>{selection.size} {selection.size === 1 ? 'selezionata' : 'selezionate'}</Text>
+                <IconButton label="×" accessibilityLabel="Annulla la selezione" onPress={clearSelection} />
+              </View>
+              <View style={styles.selectionActions}>
               <Chip
                 label={selection.size === sorted.length ? 'Nessuna' : 'Tutte'}
                 active={false}
                 onPress={() => setSelection(selection.size === sorted.length ? new Set() : new Set(sorted.map((card) => card.id)))}
               />
+              {!activeGroup && <Chip label="Aggiungi a…" active={showAddTo} color={game.color} onPress={() => setShowAddTo(!showAddTo)} />}
               <Pressable onPress={removeSelected} style={({ pressed }) => [styles.removeButton, pressed && styles.pressed]} accessibilityRole="button">
-                <Text style={styles.removeText}>Rimuovi</Text>
+                <Text style={styles.removeText}>{activeGroup ? (isDeck ? 'Togli dal deck' : 'Togli dal gruppo') : 'Rimuovi'}</Text>
               </Pressable>
-              <IconButton label="×" accessibilityLabel="Annulla la selezione" onPress={clearSelection} />
+              </View>
             </View>
           ) : (
             <View style={styles.filterBar}>
@@ -377,6 +425,17 @@ export default function BinderScreen() {
               {activeFilters > 0 && <Chip label="Azzera" active={false} onPress={resetFilters} />}
               <Text style={styles.resultCount}>{filtered.length} {filtered.length === 1 ? 'risultato' : 'risultati'}</Text>
             </View>
+          )}
+
+          {selecting && showAddTo && !activeGroup && (
+            <AddToGroupPanel
+              groups={groups}
+              color={game.color}
+              count={selection.size}
+              onChoose={(id) => void addSelectionTo(id, groups.find((group) => group.id === id)?.name ?? '')}
+              onCreate={async (value) => { const id = await createNewGroup(value); await addSelectionTo(id, value.name); }}
+              onCancel={() => setShowAddTo(false)}
+            />
           )}
 
           {showSort && !selecting && (
@@ -397,17 +456,17 @@ export default function BinderScreen() {
               <FilterRow label="Rarità" value={rarity} onChange={setRarity} options={facets.rarities.map((v) => ({ value: v, label: v }))} color={game.color} />
               <FilterRow label="Colore" value={color} onChange={setColor} options={colorOptions} color={game.color} />
               <FilterMenu
-                label="Set" value={expansion} values={facets.expansions} count={(v) => cards.filter((card) => card.setName === v).length}
+                label="Set" value={expansion} values={facets.expansions} count={(v) => facets.counts.set.get(v) ?? 0}
                 open={openFilter === 'set'} onToggle={() => setOpenFilter(openFilter === 'set' ? null : 'set')}
                 onChange={(v) => { setExpansion(v); setOpenFilter(null); }}
               />
               <FilterMenu
-                label="Tipo" value={cardType} values={facets.types} count={(v) => cards.filter((card) => typesOf(card).types.includes(v)).length}
+                label="Tipo" value={cardType} values={facets.types} count={(v) => facets.counts.type.get(v) ?? 0}
                 open={openFilter === 'type'} onToggle={() => setOpenFilter(openFilter === 'type' ? null : 'type')}
                 onChange={(v) => { setCardType(v); setOpenFilter(null); }}
               />
               <FilterMenu
-                label={SUBTYPE_LABEL[game.id] ?? 'Sottotipo'} value={family} values={family === 'all' || subtypes.includes(family) ? subtypes : [family, ...subtypes]} count={(v) => cards.filter((card) => typesOf(card).subtypes.includes(v)).length}
+                label={SUBTYPE_LABEL[game.id] ?? 'Sottotipo'} value={family} values={family === 'all' || subtypes.includes(family) ? subtypes : [family, ...subtypes]} count={(v) => facets.counts.subtype.get(v) ?? 0}
                 open={openFilter === 'subtype'} onToggle={() => setOpenFilter(openFilter === 'subtype' ? null : 'subtype')}
                 onChange={(v) => { setFamily(v); setOpenFilter(null); }}
               />
@@ -431,9 +490,14 @@ export default function BinderScreen() {
         showsVerticalScrollIndicator={false}
         ListHeaderComponent={header}
         renderItem={({ item }) => viewMode === 'grid'
-          ? <GridCard card={item} game={game} width={tileWidth} price={priceOf(item)} selected={selection.has(item.id)} selecting={selecting} onPress={() => openCard(item)} onLongPress={() => toggleSelected(item)} />
-          : <ListCard card={item} game={game} price={priceOf(item)} selected={selection.has(item.id)} selecting={selecting} onPress={() => openCard(item)} onLongPress={() => toggleSelected(item)} onQuantity={(delta) => void changeQuantity(item, delta)} />}
-        ListEmptyComponent={cards.length === 0 ? <EmptyBinder game={game} /> : (
+          ? <GridCard card={item} deck={isDeck} game={game} width={tileWidth} price={priceOf(item)} selected={selection.has(item.id)} selecting={selecting} onPress={() => openCard(item)} onLongPress={() => toggleSelected(item)} />
+          : <ListCard card={item} deck={isDeck} game={game} price={priceOf(item)} selected={selection.has(item.id)} selecting={selecting} onPress={() => openCard(item)} onLongPress={() => toggleSelected(item)} onQuantity={(delta) => void changeQuantity(item, delta)} />}
+        ListEmptyComponent={allCards.length === 0 ? <EmptyBinder game={game} /> : activeGroup && cards.length === 0 ? (
+          <View style={styles.noResults}>
+            <Text style={type.heading}>{groupLabel(activeGroup)} è vuoto</Text>
+            <Text style={[type.body, styles.centerText]}>In «Tutte» tieni premuta una carta, selezionane altre e scegli «Aggiungi a…».</Text>
+          </View>
+        ) : (
           <View style={styles.noResults}>
             <Text style={type.heading}>Nessun risultato</Text>
             <Text style={[type.body, styles.centerText]}>Prova un altro nome o togli qualche filtro.</Text>
@@ -490,7 +554,13 @@ function priceText(match: ShownPrice | undefined) {
   return `${match.approximate ? '≈ ' : ''}€ ${match.price.toFixed(2)}`;
 }
 
-type CardProps = { card: BinderCard; game: Game; price: ShownPrice | undefined; selected: boolean; selecting: boolean; onPress: () => void; onLongPress: () => void };
+/** A card as shown: in a deck or group, `quantity` is the copies there and `owned` those in the collection. */
+type ShownCard = BinderCard & { owned?: number };
+
+/** Copies a deck still needs, e.g. 4 wanted and 1 owned → 3. */
+const missingOf = (card: ShownCard) => Math.max(0, card.quantity - (card.owned ?? card.quantity));
+
+type CardProps = { card: ShownCard; deck: boolean; game: Game; price: ShownPrice | undefined; selected: boolean; selecting: boolean; onPress: () => void; onLongPress: () => void };
 
 function SelectMark({ selected, color }: { selected: boolean; color: string }) {
   return (
@@ -500,13 +570,15 @@ function SelectMark({ selected, color }: { selected: boolean; color: string }) {
   );
 }
 
-function GridCard({ card, game, width, price, selected, selecting, onPress, onLongPress }: CardProps & { width: number }) {
+function GridCard({ card, deck, game, width, price, selected, selecting, onPress, onLongPress }: CardProps & { width: number }) {
   const priceLabel = priceText(price);
   return (
     <Pressable onPress={onPress} onLongPress={onLongPress} delayLongPress={400} style={({ pressed }) => [styles.gridCard, { width }, pressed && styles.pressed]} accessibilityLabel={`${card.name}, ${card.quantity} copie`} accessibilityState={{ selected }}>
       <View>
         <CardArt uri={card.imageUri} game={game} width={width} style={selecting && !selected ? styles.dimmed : undefined} />
-        {card.quantity > 1 && <View style={styles.qtyBadge}><Text style={styles.qtyText}>×{card.quantity}</Text></View>}
+        {deck ? (
+          <View style={[styles.qtyBadge, missingOf(card) > 0 && styles.qtyMissing]}><Text style={styles.qtyText}>{Math.min(card.owned ?? card.quantity, card.quantity)}/{card.quantity}</Text></View>
+        ) : card.quantity > 1 && <View style={styles.qtyBadge}><Text style={styles.qtyText}>×{card.quantity}</Text></View>}
         {selecting && <View style={styles.selectCorner}><SelectMark selected={selected} color={game.color} /></View>}
       </View>
       <Text style={styles.gridName} numberOfLines={1}>{card.name}</Text>
@@ -515,7 +587,7 @@ function GridCard({ card, game, width, price, selected, selecting, onPress, onLo
   );
 }
 
-function ListCard({ card, game, price, selected, selecting, onPress, onLongPress, onQuantity }: CardProps & { onQuantity: (delta: number) => void }) {
+function ListCard({ card, deck, game, price, selected, selecting, onPress, onLongPress, onQuantity }: CardProps & { onQuantity: (delta: number) => void }) {
   const priceLabel = priceText(price);
   const altName = card.nameEn && card.nameEn !== card.name ? card.nameEn : null;
   return (
@@ -529,6 +601,11 @@ function ListCard({ card, game, price, selected, selecting, onPress, onLongPress
           {[card.setName ?? 'Set non indicato', card.collectorNumber, card.language?.toUpperCase()].filter(Boolean).join(' · ')}
         </Text>
         <Text style={styles.listMeta} numberOfLines={1}>{[card.rarity, card.condition, card.foil ? 'Foil' : null].filter(Boolean).join(' · ')}</Text>
+        {deck && (
+          <Text style={[styles.listMeta, missingOf(card) > 0 && { color: colors.danger }]} numberOfLines={1}>
+            {missingOf(card) > 0 ? `Ne hai ${card.owned ?? 0} · mancano ${missingOf(card)}` : `Ne hai ${card.owned ?? card.quantity}`}
+          </Text>
+        )}
       </View>
       <View style={styles.listSide}>
         {selecting ? (
@@ -607,8 +684,12 @@ const styles = StyleSheet.create({
   noResults: { alignItems: 'center', gap: 10, paddingTop: 30 },
   centerText: { textAlign: 'center' },
   footerHint: { ...type.caption, textAlign: 'center', marginTop: 8 },
-  selectionBar: { flexDirection: 'row', alignItems: 'center', gap: 8, marginBottom: 14, padding: 8, paddingLeft: 12, borderRadius: radius.md, borderWidth: 1, backgroundColor: colors.surface },
+  selectionBar: { gap: 8, marginBottom: 14, padding: 8, paddingLeft: 12, borderRadius: radius.md, borderWidth: 1, backgroundColor: colors.surface },
+  selectionTop: { flexDirection: 'row', alignItems: 'center', gap: 8 },
+  selectionActions: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: 8 },
   selectionCount: { flex: 1, color: colors.text, fontSize: 14, fontWeight: '800' },
+  notice: { color: colors.text, fontSize: 13, fontWeight: '700', padding: 10, borderRadius: radius.md, borderWidth: 1, backgroundColor: colors.surface, marginBottom: 14 },
+  qtyMissing: { backgroundColor: '#B8433D' },
   removeButton: { minHeight: 36, paddingHorizontal: 14, borderRadius: 999, backgroundColor: '#E0605A', alignItems: 'center', justifyContent: 'center' },
   removeText: { color: '#1A0B0A', fontSize: 13, fontWeight: '900' },
   selectMark: { width: 24, height: 24, borderRadius: 12, borderWidth: 2, borderColor: '#FFFFFFAA', backgroundColor: '#00000066', alignItems: 'center', justifyContent: 'center' },

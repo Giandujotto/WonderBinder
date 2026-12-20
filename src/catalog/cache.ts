@@ -4,26 +4,26 @@ const DAY = 24 * 60 * 60 * 1000;
 type Entry<T> = { expiresAt: number; data: T };
 const memory = new Map<string, Entry<unknown>>();
 
-/**
- * Returns a cached value (memory first, then device storage) or loads and stores a fresh one.
- * Catalog responses change rarely, so a day keeps the app fast and polite to free APIs.
- */
-export async function cached<T>(key: string, load: () => Promise<T>, ttl = DAY): Promise<T> {
+/** A fresh cached value (memory first, then device storage), or undefined. */
+export async function readCached<T>(key: string): Promise<{ data: T } | undefined> {
   const hit = memory.get(key) as Entry<T> | undefined;
-  if (hit && hit.expiresAt > Date.now()) return hit.data;
+  if (hit && hit.expiresAt > Date.now()) return { data: hit.data };
   try {
     const stored = await Storage.getItem(`catalog:${key}`);
     if (stored) {
       const entry = JSON.parse(stored) as Entry<T>;
       if (entry.expiresAt > Date.now()) {
         memory.set(key, entry);
-        return entry.data;
+        return { data: entry.data };
       }
     }
   } catch {
     // A stale or unreadable cache must never block a fresh request.
   }
-  const data = await load();
+  return undefined;
+}
+
+export async function writeCached<T>(key: string, data: T, ttl = DAY): Promise<void> {
   const entry = { expiresAt: Date.now() + ttl, data };
   memory.set(key, entry);
   try {
@@ -31,7 +31,58 @@ export async function cached<T>(key: string, load: () => Promise<T>, ttl = DAY):
   } catch {
     // The in-memory copy still serves this session.
   }
+}
+
+/**
+ * Returns a cached value or loads and stores a fresh one.
+ * Catalog responses change rarely, so a day keeps the app fast and polite to free APIs.
+ */
+export async function cached<T>(key: string, load: () => Promise<T>, ttl = DAY): Promise<T> {
+  const hit = await readCached<T>(key);
+  if (hit) return hit.data;
+  const data = await load();
+  await writeCached(key, data, ttl);
   return data;
+}
+
+/**
+ * One cache entry per id: only the ids without a fresh entry are passed to `load` (in one bulk
+ * request), so adding a card to a large collection does not reload the prices of all the others.
+ * Ids that `load` does not return are stored as null, so they are not requested again until expiry.
+ */
+export async function cachedEach<T>(
+  prefix: string,
+  ids: string[],
+  load: (missing: string[]) => Promise<Record<string, T>>,
+  ttl = DAY,
+): Promise<Record<string, T | null>> {
+  const result: Record<string, T | null> = {};
+  const missing: string[] = [];
+  for (const id of new Set(ids)) {
+    const hit = await readCached<T | null>(`${prefix}:${id}`);
+    if (hit) result[id] = hit.data;
+    else missing.push(id);
+  }
+  if (missing.length) {
+    const loaded = await load(missing);
+    await Promise.all(missing.map((id) => {
+      result[id] = loaded[id] ?? null;
+      return writeCached(`${prefix}:${id}`, result[id], ttl);
+    }));
+  }
+  return result;
+}
+
+/** Runs `run` on every item, at most `limit` at a time; one failure does not stop the others. */
+export async function inBatches<T>(items: T[], limit: number, run: (item: T) => Promise<void>): Promise<void> {
+  let next = 0;
+  const worker = async () => {
+    while (next < items.length) {
+      const item = items[next++];
+      await run(item).catch(() => undefined);
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(limit, items.length) }, worker));
 }
 
 /** Lower-case, accent-free form used to compare names typed in any language. */

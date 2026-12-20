@@ -22,6 +22,8 @@ import { bestPrinting, catalogFields, catalogImage, sameNumber, storedCatalogCar
 import type { CatalogCard, CatalogPrinting } from '../src/catalog/types';
 import { CardArt, Chip, IconButton, ScreenHeader, SectionLabel } from '../src/components/ui';
 import { Dropdown } from '../src/components/Dropdown';
+import { groupLabel } from '../src/components/Groups';
+import { groupsOfCard, listGroups, setGroupQuantity, type CardGroup } from '../src/db/groups';
 import { colors, radius, type } from '../src/theme';
 
 const setKeyOf = (printing: CatalogPrinting) => printing.setId ?? printing.setCode ?? printing.setName ?? printing.externalId;
@@ -60,6 +62,9 @@ export default function AddCardScreen() {
   const [selectedPrintingId, setSelectedPrintingId] = useState('');
   const [openMenu, setOpenMenu] = useState<'set' | 'printing' | null>(null);
   const [saving, setSaving] = useState(false);
+  /** Decks and groups of this game, and the copies of the edited card in each. */
+  const [groups, setGroups] = useState<CardGroup[]>([]);
+  const [memberships, setMemberships] = useState<Map<number, number>>(() => new Map());
 
   const currentGame = getGame(game);
   const provider = providers[game];
@@ -86,6 +91,10 @@ export default function AddCardScreen() {
         setSelected(catalogCard);
       }
       void getCardmarketPrices([card]).then((prices) => setMarket(prices[card.id] ?? null)).catch(() => undefined);
+      void Promise.all([listGroups(db, card.game), groupsOfCard(db, card.id)]).then(([found, member]) => {
+        setGroups(found);
+        setMemberships(member);
+      }).catch(() => undefined);
     });
   }, [db, editingId, isEditing]);
 
@@ -205,6 +214,19 @@ export default function AddCardScreen() {
     resetPrintings(false);
     setSelected(null);
     setOpenMenu(null);
+  };
+
+  /** Puts the card in a deck or group, or takes it out (saved at once, the card stays in the binder). */
+  const toggleGroup = async (group: CardGroup) => {
+    if (!existing) return;
+    const copies = memberships.has(group.id) ? 0 : existing.quantity;
+    await setGroupQuantity(db, group.id, existing.id, copies);
+    setMemberships((current) => {
+      const next = new Map(current);
+      if (copies) next.set(group.id, copies);
+      else next.delete(group.id);
+      return next;
+    });
   };
 
   const save = async () => {
@@ -471,6 +493,24 @@ export default function AddCardScreen() {
               </>
             ) : null}
           </View>
+
+          {isEditing && groups.length > 0 && (
+            <View style={styles.formBlock}>
+              <SectionLabel>DECK E GRUPPI</SectionLabel>
+              <View style={styles.conditions}>
+                {groups.map((group) => (
+                  <Chip
+                    key={group.id}
+                    label={memberships.has(group.id) ? `✓ ${groupLabel(group)} · ${memberships.get(group.id)}` : groupLabel(group)}
+                    active={memberships.has(group.id)}
+                    color={currentGame.color}
+                    onPress={() => void toggleGroup(group)}
+                  />
+                ))}
+              </View>
+              <Text style={styles.hint}>Tocca per aggiungere o togliere la carta. Le copie nel deck si cambiano dal deck.</Text>
+            </View>
+          )}
 
           {isEditing && market && (
             <Pressable onPress={() => void Linking.openURL(market.url)} style={({ pressed }) => [styles.marketLink, pressed && styles.pressed]} accessibilityRole="link">
