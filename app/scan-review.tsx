@@ -25,6 +25,22 @@ type ReviewItem = {
   foil: boolean;
 };
 
+/**
+ * Stamped promos of the same card (Scryfall "PNEO 228p" for "NEO 228"): the stamp is the only
+ * difference and OCR cannot see it, so they are offered next to the set card.
+ */
+function promoVersions(printings: CatalogPrinting[], current: CatalogPrinting) {
+  const isPromo = current.finishLabel?.includes('Promo') ?? false;
+  const set = isPromo ? current.setCode?.replace(/^P/, '') : current.setCode;
+  const number = numberOf(current)?.replace(/[a-z★]+$/i, '');
+  if (!set || !number) return [];
+  const seen = new Set<string>();
+  return printings
+    .filter((p) => p.setCode === `P${set}` && numberOf(p)?.replace(/[a-z★]+$/i, '') === number)
+    .map((p) => ({ externalId: p.externalId, printing: p, label: p.finishLabel?.split(' · ').find((part) => part.startsWith('Promo')) ?? `Promo ${numberOf(p)}` }))
+    .filter((promo) => !seen.has(promo.label) && seen.add(promo.label) !== undefined);
+}
+
 const setKeyOf = (printing: CatalogPrinting) => printing.setId ?? printing.setCode ?? printing.setName ?? printing.externalId;
 const numberOf = (printing: CatalogPrinting) => printing.collectorNumberLabel ?? printing.collectorNumber ?? '';
 
@@ -147,6 +163,7 @@ export default function ScanReviewScreen() {
             {items.map((item) => {
               const isOpen = item.key === expanded;
               const inSet = (item.printings ?? []).filter((p) => setKeyOf(p) === setKeyOf(item.printing));
+              const promos = promoVersions(item.printings ?? [], item.printing);
               return (
                 <View key={item.key} style={[styles.item, item.via === 'name' && styles.itemUnsure, isOpen && { borderColor: currentGame.border }]}>
                   <Pressable onPress={() => { setExpanded(isOpen ? null : item.key); setOpenMenu(null); }} style={styles.itemTop} accessibilityRole="button">
@@ -197,6 +214,23 @@ export default function ScanReviewScreen() {
                               },
                             }))}
                           />
+                          {promos.length > 0 && (
+                            <>
+                              <Text style={[styles.fieldLabel, styles.spacing]}>Promo con timbro</Text>
+                              <View style={styles.chips}>
+                                {promos.map((promo) => (
+                                  <Chip
+                                    key={promo.externalId}
+                                    label={promo.label}
+                                    active={promo.printing.externalId === item.printing.externalId}
+                                    color={currentGame.color}
+                                    // The stamp is the only difference: the language read on the card stays.
+                                    onPress={() => update(item.key, () => ({ printing: promo.printing, via: 'code' }))}
+                                  />
+                                ))}
+                              </View>
+                            </>
+                          )}
                           {inSet.length > 1 && (
                             <>
                               <Text style={[styles.fieldLabel, styles.spacing]}>Versione</Text>

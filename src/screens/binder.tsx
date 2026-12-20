@@ -10,6 +10,7 @@ import { getCardmarketPrices, type MarketPrice } from '../catalog/cardmarket';
 import { normalizeText } from '../catalog/cache';
 import { CardArt, Chip, IconButton, ScreenHeader } from '../components/ui';
 import { Dropdown } from '../components/Dropdown';
+import { GroupCardPicker } from '../components/GroupCardPicker';
 import { AddToGroupPanel, GroupBar, groupLabel } from '../components/Groups';
 import { addCardsToGroup, createGroup, deleteGroup, listGroupContents, listGroups, removeCardsFromGroup, setGroupQuantity, updateGroup, type CardGroup, type GroupContents, type GroupKind } from '../db/groups';
 import { typesOf } from '../catalog/cardTypes';
@@ -69,6 +70,7 @@ export default function BinderScreen() {
   const [groups, setGroups] = useState<CardGroup[]>([]);
   const [groupContents, setGroupContents] = useState<Map<number, GroupContents>>(() => new Map());
   const [activeGroupId, setActiveGroupId] = useState<number | null>(null);
+  const [picking, setPicking] = useState(false);
   const [showAddTo, setShowAddTo] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
   const [query, setQuery] = useState('');
@@ -139,6 +141,16 @@ export default function BinderScreen() {
     const id = await createGroup(db, game.id, value.name, value.kind);
     await refresh();
     return id;
+  };
+  /** Copies already in the open deck or group: the starting point of the picker. */
+  const activeContents = useMemo(() => new Map(activeGroupId === null ? [] : groupContents.get(activeGroupId) ?? []), [activeGroupId, groupContents]);
+  const savePicked = async (changes: { id: number; quantity: number }[]) => {
+    if (!activeGroupId) return;
+    for (const change of changes) await setGroupQuantity(db, activeGroupId, change.id, change.quantity);
+    setPicking(false);
+    await refresh();
+    const name = groups.find((group) => group.id === activeGroupId)?.name ?? '';
+    showNotice(`«${name}» aggiornato`);
   };
   const addSelectionTo = async (groupId: number, name: string) => {
     const chosen = allCards.filter((card) => selection.has(card.id));
@@ -371,10 +383,11 @@ export default function BinderScreen() {
         )}
         <Pressable
           style={({ pressed }) => [styles.addButton, { backgroundColor: game.color }, pressed && styles.pressed]}
-          onPress={() => router.push({ pathname: '/add-card', params: { game: game.id } })}
+          // In a deck or group the cards come from the collection, not from the catalog.
+          onPress={() => (activeGroup ? setPicking(true) : router.push({ pathname: '/add-card', params: { game: game.id } }))}
           accessibilityRole="button"
         >
-          <Text style={styles.addButtonText}>＋ Aggiungi carta</Text>
+          <Text style={styles.addButtonText}>{activeGroup ? `＋ Scegli dalla collezione` : '＋ Aggiungi carta'}</Text>
         </Pressable>
       </View>
 
@@ -494,7 +507,8 @@ export default function BinderScreen() {
         ListEmptyComponent={allCards.length === 0 ? <EmptyBinder game={game} /> : activeGroup && cards.length === 0 ? (
           <View style={styles.noResults}>
             <Text style={type.heading}>{groupLabel(activeGroup)} è vuoto</Text>
-            <Text style={[type.body, styles.centerText]}>In «Tutte» tieni premuta una carta, selezionane altre e scegli «Aggiungi a…».</Text>
+            <Text style={[type.body, styles.centerText]}>Scegli le carte dalla tua collezione.</Text>
+            <Chip label="＋ Scegli dalla collezione" active={false} color={game.color} onPress={() => setPicking(true)} />
           </View>
         ) : (
           <View style={styles.noResults}>
@@ -505,6 +519,18 @@ export default function BinderScreen() {
         )}
         ListFooterComponent={filtered.length > 0 ? <Text style={styles.footerHint}>{selecting ? 'Tocca le carte da selezionare' : 'Tocca una carta per modificarla · tienila premuta per selezionarne più di una'}</Text> : undefined}
       />
+      {activeGroup && (
+        <GroupCardPicker
+          visible={picking}
+          game={game}
+          title={groupLabel(activeGroup)}
+          deck={isDeck}
+          cards={allCards}
+          current={activeContents}
+          onCancel={() => setPicking(false)}
+          onConfirm={(changes) => void savePicked(changes)}
+        />
+      )}
     </SafeAreaView>
   );
 }

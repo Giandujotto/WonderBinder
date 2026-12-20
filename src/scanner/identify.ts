@@ -7,7 +7,7 @@ import { scryfallFuzzyName, scryfallPrinting, scryfallSetCodes } from '../catalo
 import type { CatalogCard } from '../catalog/types';
 import { ensureYugiohIndex, findYugiohPrintBySetNumber, searchYugiohIndex } from '../catalog/yugiohIndex';
 import type { OcrLine } from './ocr';
-import { collectorNumbers, guessName, readMagicExtraKind, readMagicSetLine, readsAsToken, readOnePieceCode, readYugiohCode } from './codes';
+import { collectorNumbers, guessName, nameMatches, readMagicExtraKind, readMagicSetLine, readsAsToken, readOnePieceCode, readYugiohCode } from './codes';
 
 export { guessName } from './codes';
 
@@ -111,6 +111,20 @@ function printing(set: string, number: string, lang: string) {
   return lookup;
 }
 
+const nameLookups = new Map<string, Promise<CatalogCard | null>>();
+function nameInSet(name: string, set: string) {
+  const key = `${set}/${normalizeText(name)}`;
+  let lookup = nameLookups.get(key);
+  if (!lookup) {
+    lookup = scryfallFuzzyName(name, set).catch(() => {
+      nameLookups.delete(key);
+      return null;
+    });
+    nameLookups.set(key, lookup);
+  }
+  return lookup;
+}
+
 async function identifyMagic(lines: OcrLine[], name: string): Promise<ScanResult> {
   const extra = readMagicExtraKind(lines);
   // Lowest lines first: the code is at the bottom, and the rules text can contain look-alikes.
@@ -123,18 +137,29 @@ async function identifyMagic(lines: OcrLine[], name: string): Promise<ScanResult
     // decides, because its cards only have English names ("Treasure" for "Tesoro").
     const token = found.length > 1 && (extra !== null || readsAsToken(lines, line, code.matched));
     const sets = token ? [found[1]] : found;
+    // The code gives printing and language. The name picks between the set and its token set
+    // and double-checks the number.
+    let first: CatalogCard | null = null;
     for (const number of collectorNumbers(lines, line, code.matched)) {
-      // The code gives printing and language. The name picks between the set and its token set
-      // and double-checks the number: without a match the card must be read the same way twice.
-      let first: CatalogCard | null = null;
       for (const set of sets) {
         const card = await printing(set, number, language);
         if (!card) continue;
         if (token || !name || nameMatches(card, name)) return { kind: 'card', card, via: 'code', language, foil, confirm: false };
         first ??= card;
       }
-      if (first) return { kind: 'card', card: first, via: 'code', language, foil, confirm: true };
     }
+    // Number unreadable or not matching the name (blur, glare): set and language are still sure,
+    // so the name is looked up inside that set, where Scryfall also knows the Italian names.
+    if (name && !token) {
+      for (const set of sets) {
+        const byName = await nameInSet(name, set);
+        if (!byName?.collectorNumber) continue;
+        const card = (await printing(set, byName.collectorNumber, language)) ?? byName;
+        return { kind: 'card', card, via: 'code', language, foil, confirm: true };
+      }
+    }
+    // Without a name match the card must be read the same way twice.
+    if (first) return { kind: 'card', card: first, via: 'code', language, foil, confirm: true };
   }
   // Older cards have no code: fall back to the name, always read twice.
   // A token's name is just its creature type: by name it would match a real card.
@@ -143,15 +168,6 @@ async function identifyMagic(lines: OcrLine[], name: string): Promise<ScanResult
     if (card) return { kind: 'card', card, via: 'name', confirm: true };
   }
   return { kind: 'query', query: name };
-}
-
-/** Guards against a wrong number read off the card: the name must look similar. */
-function nameMatches(card: CatalogCard, name: string) {
-  const target = normalizeText(name).replace(/[^a-z0-9]/g, '');
-  return [card.name, card.nameEn, card.nameIt].some((candidate) => {
-    const value = normalizeText(candidate).replace(/[^a-z0-9]/g, '');
-    return value && target && (value.includes(target.slice(0, 6)) || target.includes(value.slice(0, 6)));
-  });
 }
 
 // --- One Piece: card code at the bottom right, e.g. "OP01-024" or "ST10-005" ----------------

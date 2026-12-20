@@ -4,6 +4,9 @@
  */
 import type { OcrLine } from './ocr';
 
+/** Lower case without accents, as normalizeText in ../catalog/cache (which pulls in the database). */
+const plain = (value: string | undefined) => (value ?? '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLocaleLowerCase().trim();
+
 /** Digits that OCR often reads as letters. */
 export const digits = (value: string) => value.replace(/[Oo]/g, '0').replace(/[IlL|]/g, '1').replace(/S/g, '5').replace(/B/g, '8');
 
@@ -103,4 +106,31 @@ export function readOnePieceCode(text: string): string | null {
   if (!match) return null;
   const prefix = match[1] === 'P' ? 'P' : `${match[1].slice(0, -2)}${digits(match[1].slice(-2))}`;
   return `${prefix}-${digits(match[2])}`;
+}
+
+/** Guards against a wrong number read off the card: the name must look similar, OCR typos allowed. */
+export function nameMatches(card: { name?: string; nameEn?: string; nameIt?: string }, name: string) {
+  const target = plain(name).replace(/[^a-z0-9]/g, '');
+  if (target.length < 3) return false;
+  return [card.name, card.nameEn, card.nameIt].some((candidate) => {
+    const value = plain(candidate).replace(/[^a-z0-9]/g, '');
+    if (!value) return false;
+    // The name line can be cut off on either side: compare the overlapping start.
+    const length = Math.min(value.length, target.length);
+    const a = value.slice(0, length);
+    const b = target.slice(0, length);
+    return editDistance(a, b) <= Math.max(1, Math.floor(length / 5));
+  });
+}
+
+function editDistance(a: string, b: string) {
+  let previous = Array.from({ length: b.length + 1 }, (_, i) => i);
+  for (let i = 1; i <= a.length; i += 1) {
+    const current = [i];
+    for (let j = 1; j <= b.length; j += 1) {
+      current[j] = Math.min(previous[j] + 1, current[j - 1] + 1, previous[j - 1] + (a[i - 1] === b[j - 1] ? 0 : 1));
+    }
+    previous = current;
+  }
+  return previous[b.length];
 }

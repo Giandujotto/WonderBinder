@@ -82,13 +82,22 @@ function searchUrl(query: string, unique: 'cards' | 'prints') {
   return `${API_ROOT}/cards/search?${params.toString()}`;
 }
 
+/** Stamped promos look like the set card except for the stamp, which OCR cannot read. */
+function promoLabel(types: string[]) {
+  if (types.includes('prerelease')) return 'Promo prerelease (data)';
+  if (types.includes('promopack')) return 'Promo pack (timbro)';
+  if (types.includes('stamped')) return 'Promo (timbro)';
+  return undefined;
+}
+
 function mapCard(card: ScryfallCard): CatalogCard {
   const image = card.image_uris ?? card.card_faces?.[0]?.image_uris;
   const finishes = (card.finishes ?? []).map((finish) => FINISHES[finish] ?? finish).join('/');
   const special = (card.frame_effects ?? []).some((effect) => ['showcase', 'extendedart', 'borderless', 'etched'].includes(effect))
     ? 'Variante'
     : undefined;
-  const finish = [card.lang.toUpperCase(), finishes, special].filter(Boolean).join(' · ');
+  const promo = promoLabel(card.promo_types ?? []);
+  const finish = [card.lang.toUpperCase(), finishes, special, promo].filter(Boolean).join(' · ');
   // Tokens, emblems and dungeons exist only in English: their Italian name comes from our own table.
   const extra = /\b(Token|Emblem|Dungeon)\b/.test(card.type_line ?? '') || ['token', 'double_faced_token', 'emblem'].includes(card.layout ?? '');
   const italian = card.lang === 'it' ? card.printed_name ?? undefined : extra ? italianTokenName(card.name) : undefined;
@@ -135,9 +144,11 @@ export function scryfallSetCodes(): Promise<string[]> {
   }, 7 * 24 * 60 * 60 * 1000);
 }
 
-/** Scryfall's typo-tolerant lookup of an English card name. */
-export async function scryfallFuzzyName(name: string): Promise<CatalogCard | null> {
-  const card = (await requestJson(`${API_ROOT}/cards/named?${new URLSearchParams({ fuzzy: name }).toString()}`).catch(() => null)) as ScryfallCard | null;
+/** Scryfall's typo-tolerant name lookup; with a set it also matches printed names ("Ombra dai Mille Volti"). */
+export async function scryfallFuzzyName(name: string, setCode?: string): Promise<CatalogCard | null> {
+  const params = new URLSearchParams({ fuzzy: name });
+  if (setCode) params.set('set', setCode.toLowerCase());
+  const card = (await requestJson(`${API_ROOT}/cards/named?${params.toString()}`).catch(() => null)) as ScryfallCard | null;
   return card?.id ? mapCard(card) : null;
 }
 

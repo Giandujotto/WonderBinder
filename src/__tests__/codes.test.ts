@@ -1,5 +1,5 @@
 import { describe, expect, it } from '@jest/globals';
-import { collectorNumbers, readMagicExtraKind, readMagicSetLine, readsAsToken, readOnePieceCode, readYugiohCode } from '../scanner/codes';
+import { collectorNumbers, nameMatches, readMagicExtraKind, readMagicSetLine, readsAsToken, readOnePieceCode, readYugiohCode } from '../scanner/codes';
 import type { OcrLine } from '../scanner/ocr';
 
 const line = (text: string, top: number, left = 10, height = 12): OcrLine => ({ text, top, left, height });
@@ -73,5 +73,16 @@ describe('One Piece', () => {
     expect(readOnePieceCode('OPO1-O24')).toBe('OP01-024');
     expect(readOnePieceCode('ST10 - 005')).toBe('ST10-005');
     expect(readOnePieceCode('Monkey D. Luffy')).toBeNull();
+  });
+});
+
+describe('nameMatches', () => {
+  const kotose = { name: 'Kotose, il Ragno Silenzioso', nameEn: 'Kotose, the Silent Spider', nameIt: 'Kotose, il Ragno Silenzioso' };
+  it('accepts small OCR mistakes', () => {
+    expect(nameMatches(kotose, 'Kotcse, il Ragno Silenzioso')).toBe(true);
+    expect(nameMatches(kotose, 'Kotose, il Ragno')).toBe(true);
+  });
+  it('rejects a different card', () => {
+    expect(nameMatches({ name: 'Tameshi, Architetto della Realtà', nameEn: 'Tameshi, Reality Architect' }, 'Ombra dai Mille Volti')).toBe(false);
   });
 });
