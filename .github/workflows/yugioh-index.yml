@@ -1,10 +1,10 @@
 name: Yu-Gi-Oh! index
 
-# Rebuilds the compact Yu-Gi-Oh! search index every night and publishes it on the `ygo-data` branch.
+# Rebuilds the compact Yu-Gi-Oh! search index once a month (on the 1st) and publishes it on the `ygo-data` branch.
 # The app downloads it from EXPO_PUBLIC_YGO_INDEX_URL (see src/catalog/config.ts).
 on:
   schedule:
-    - cron: '30 5 * * *'
+    - cron: '30 5 1 * *'
   workflow_dispatch:
 
 permissions:

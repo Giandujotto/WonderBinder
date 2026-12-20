@@ -9,6 +9,7 @@ import { getCardTraderPrices, getCardTraderToken, type PriceMatch } from '../cat
 import { getCardmarketPrices, type MarketPrice } from '../catalog/cardmarket';
 import { normalizeText } from '../catalog/cache';
 import { CardArt, Chip, IconButton, ScreenHeader } from '../components/ui';
+import { Dropdown } from '../components/Dropdown';
 import { colors, radius, type } from '../theme';
 
 const MAGIC_COLORS = [
@@ -21,11 +22,65 @@ const ONEPIECE_COLORS: Record<string, string> = {
   Red: 'Rosso', Green: 'Verde', Blue: 'Blu', Purple: 'Viola', Black: 'Nero', Yellow: 'Giallo',
 };
 
-const typesOf = (card: BinderCard) => card.typeLine?.split(/[—·/]/)[0].trim().split(/\s+/).filter(Boolean) ?? [];
-/** One Piece families ("Straw Hat Crew", "Supernovas"): the part of the type line after "·". */
-const familiesOf = (card: BinderCard) => card.game === 'onepiece'
-  ? card.typeLine?.split('·').slice(1).join('·').split('/').map((value) => value.trim()).filter(Boolean) ?? []
-  : [];
+/** Magic card types and supertypes in Italian, so English and Italian copies end up under the same entry. */
+const MAGIC_TYPES: Record<string, string> = {
+  Creature: 'Creatura', Instant: 'Istantaneo', Sorcery: 'Stregoneria', Artifact: 'Artefatto', Enchantment: 'Incantesimo',
+  Land: 'Terra', Planeswalker: 'Planeswalker', Battle: 'Battaglia', Kindred: 'Tribale', Tribal: 'Tribale', Tribale: 'Tribale',
+  Legendary: 'Leggendario', Leggendaria: 'Leggendario', Basic: 'Base', Snow: 'Innevato', Innevata: 'Innevato',
+  World: 'Mondo', Token: 'Pedina', Conspiracy: 'Cospirazione', Dungeon: 'Dungeon',
+};
+
+/** Yu-Gi-Oh! monster kinds and Spell/Trap icons, in Italian. */
+const YUGIOH_TYPES: Record<string, string> = {
+  Effect: 'Effetto', Normal: 'Normale', Fusion: 'Fusione', Ritual: 'Rituale', Synchro: 'Synchro', Xyz: 'Xyz', Link: 'Link',
+  Pendulum: 'Pendulum', Flip: 'Scoperta', Tuner: 'Tuner', Union: 'Unione', Spirit: 'Spirito', Gemini: 'Gemello', Toon: 'Toon',
+  Continuous: 'Continua', 'Quick-Play': 'Rapida', Equip: 'Equipaggiamento', Field: 'Terreno', Counter: 'Contro',
+  Spell: 'Magia', Trap: 'Trappola', Monster: 'Mostro',
+};
+
+const SUBTYPE_LABEL: Record<string, string> = { magic: 'Sottotipo', onepiece: 'Famiglia', yugioh: 'Tipo mostro', pokemon: 'Stadio' };
+
+const split = (text: string | undefined, separator: RegExp) => text?.split(separator).map((value) => value.trim()).filter(Boolean) ?? [];
+
+/**
+ * A card's main types ("Creatura", "Istantaneo", "Leader") and subtypes ("Zombie", "Straw Hat Crew", "Dragon"),
+ * read from its type line the way each game writes it.
+ */
+function typesOf(card: BinderCard): { types: string[]; subtypes: string[] } {
+  const line = card.typeLine;
+  if (!line) return { types: [], subtypes: [] };
+  switch (card.game) {
+    case 'magic': {
+      // "Creature — Zombie Wizard", or both faces: "Creature — Human // Creature — Werewolf".
+      const types: string[] = [];
+      const subtypes: string[] = [];
+      for (const face of line.split('//')) {
+        const [left, right] = face.split(/—|–| - /);
+        types.push(...split(left, /\s+/).map((word) => MAGIC_TYPES[word] ?? word));
+        subtypes.push(...split(right, /\s+/));
+      }
+      return { types: [...new Set(types)], subtypes: [...new Set(subtypes)] };
+    }
+    case 'onepiece': {
+      // "Character · Straw Hat Crew/Supernovas"
+      const [kind, ...rest] = line.split('·');
+      return { types: split(kind, /\//), subtypes: split(rest.join('·'), /\//) };
+    }
+    case 'yugioh': {
+      // Monsters: "Spellcaster / Fusion / Effect" (or "… / Effect Monster"); Spells and Traps: "Continuous".
+      const parts = split(line, /\//).map((part) => part.replace(/\s+(Monster|Card)$/, ''));
+      const translate = (part: string) => YUGIOH_TYPES[part] ?? part;
+      return parts.length > 1
+        ? { types: parts.slice(1).map(translate), subtypes: [parts[0]] }
+        : { types: parts.map(translate), subtypes: [] };
+    }
+    default: {
+      // Pokémon: "Pokemon · Stage1 · Fire"
+      const [kind, stage] = split(line, /·/);
+      return { types: kind ? [kind] : [], subtypes: stage ? [stage] : [] };
+    }
+  }
+}
 
 type PriceSource = 'cardmarket' | 'cardtrader';
 
@@ -73,6 +128,7 @@ export default function BinderScreen() {
   const [color, setColor] = useState('all');
   const [cardType, setCardType] = useState('all');
   const [family, setFamily] = useState('all');
+  const [openFilter, setOpenFilter] = useState<'set' | 'type' | 'subtype' | null>(null);
   const [prices, setPrices] = useState<Record<number, PriceMatch | null> | null>(null);
   const [marketPrices, setMarketPrices] = useState<Record<number, MarketPrice> | null>(null);
   const [hasCardTrader, setHasCardTrader] = useState(false);
@@ -111,10 +167,16 @@ export default function BinderScreen() {
   const facets = useMemo(() => ({
     rarities: [...new Set(cards.map((card) => card.rarity).filter((v): v is string => Boolean(v)))].sort(),
     expansions: [...new Set(cards.map((card) => card.setName).filter((v): v is string => Boolean(v)))].sort(),
-    types: [...new Set(cards.flatMap(typesOf))].sort(),
+    types: [...new Set(cards.flatMap((card) => typesOf(card).types))].sort((a, b) => a.localeCompare(b)),
     colors: [...new Set(cards.flatMap((card) => card.colors ?? []))].sort(),
-    families: [...new Set(cards.flatMap(familiesOf))].sort(),
+    families: [...new Set(cards.flatMap((card) => typesOf(card).subtypes))].sort((a, b) => a.localeCompare(b)),
   }), [cards]);
+
+  // With a type chosen, only its subtypes (e.g. creature types for "Creatura").
+  const subtypes = useMemo(() => cardType === 'all'
+    ? facets.families
+    : [...new Set(cards.filter((card) => typesOf(card).types.includes(cardType)).flatMap((card) => typesOf(card).subtypes))].sort((a, b) => a.localeCompare(b)),
+  [cards, cardType, facets.families]);
 
   const colorOptions = game.id === 'magic'
     ? MAGIC_COLORS
@@ -130,8 +192,8 @@ export default function BinderScreen() {
         && (rarity === 'all' || card.rarity === rarity)
         && (expansion === 'all' || card.setName === expansion)
         && (color === 'all' || card.colors?.includes(color))
-        && (cardType === 'all' || typesOf(card).includes(cardType))
-        && (family === 'all' || familiesOf(card).includes(family));
+        && (cardType === 'all' || typesOf(card).types.includes(cardType))
+        && (family === 'all' || typesOf(card).subtypes.includes(family));
     });
   }, [cards, query, rarity, expansion, color, cardType, family]);
 
@@ -183,7 +245,7 @@ export default function BinderScreen() {
     return list;
   })();
 
-  const resetFilters = () => { setRarity('all'); setExpansion('all'); setColor('all'); setCardType('all'); setFamily('all'); };
+  const resetFilters = () => { setRarity('all'); setExpansion('all'); setColor('all'); setCardType('all'); setFamily('all'); setOpenFilter(null); };
 
   const toggleSelected = (card: BinderCard) => setSelection((current) => {
     const next = new Set(current);
@@ -333,10 +395,22 @@ export default function BinderScreen() {
           {showFilters && !selecting && (
             <View style={styles.filters}>
               <FilterRow label="Rarità" value={rarity} onChange={setRarity} options={facets.rarities.map((v) => ({ value: v, label: v }))} color={game.color} />
-              <FilterRow label="Set" value={expansion} onChange={setExpansion} options={facets.expansions.map((v) => ({ value: v, label: v }))} color={game.color} />
               <FilterRow label="Colore" value={color} onChange={setColor} options={colorOptions} color={game.color} />
-              <FilterRow label="Tipo" value={cardType} onChange={setCardType} options={facets.types.map((v) => ({ value: v, label: v }))} color={game.color} />
-              <FilterRow label="Famiglia" value={family} onChange={setFamily} options={facets.families.map((v) => ({ value: v, label: v }))} color={game.color} />
+              <FilterMenu
+                label="Set" value={expansion} values={facets.expansions} count={(v) => cards.filter((card) => card.setName === v).length}
+                open={openFilter === 'set'} onToggle={() => setOpenFilter(openFilter === 'set' ? null : 'set')}
+                onChange={(v) => { setExpansion(v); setOpenFilter(null); }}
+              />
+              <FilterMenu
+                label="Tipo" value={cardType} values={facets.types} count={(v) => cards.filter((card) => typesOf(card).types.includes(v)).length}
+                open={openFilter === 'type'} onToggle={() => setOpenFilter(openFilter === 'type' ? null : 'type')}
+                onChange={(v) => { setCardType(v); setOpenFilter(null); }}
+              />
+              <FilterMenu
+                label={SUBTYPE_LABEL[game.id] ?? 'Sottotipo'} value={family} values={family === 'all' || subtypes.includes(family) ? subtypes : [family, ...subtypes]} count={(v) => cards.filter((card) => typesOf(card).subtypes.includes(v)).length}
+                open={openFilter === 'subtype'} onToggle={() => setOpenFilter(openFilter === 'subtype' ? null : 'subtype')}
+                onChange={(v) => { setFamily(v); setOpenFilter(null); }}
+              />
             </View>
           )}
         </>
@@ -383,6 +457,28 @@ function FilterRow({ label, value, onChange, options, color, hideAll }: { label:
           <Chip key={option.value} label={option.label} active={value === option.value} color={color} onPress={() => onChange(option.value)} />
         ))}
       </ScrollView>
+    </View>
+  );
+}
+
+/** A filter with many values (sets, types): a compact menu instead of a row of chips. */
+function FilterMenu({ label, value, values, count, open, onToggle, onChange }: {
+  label: string; value: string; values: string[]; count: (value: string) => number;
+  open: boolean; onToggle: () => void; onChange: (value: string) => void;
+}) {
+  if (!values.length) return null;
+  return (
+    <View style={styles.filterRow}>
+      <Text style={styles.filterLabel}>{label}</Text>
+      <Dropdown
+        value={value === 'all' ? 'Tutti' : value}
+        open={open}
+        onToggle={onToggle}
+        options={[
+          { key: 'all', label: 'Tutti', active: value === 'all', onPress: () => onChange('all') },
+          ...values.map((option) => ({ key: option, label: option, meta: String(count(option)), active: option === value, onPress: () => onChange(option) })),
+        ]}
+      />
     </View>
   );
 }

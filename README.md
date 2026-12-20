@@ -50,7 +50,7 @@ Le risposte vengono memorizzate sul dispositivo per 24 ore.
 
 ### Indice Yu-Gi-Oh!
 
-YGOPRODeck non ha i nomi italiani delle carte recenti, quindi l'app usa un indice compatto (circa 3 MB, 0,9 MB compresso) generato ogni notte da `.github/workflows/yugioh-index.yml` con `scripts/build-yugioh-index.mjs` e pubblicato sul branch `ygo-data`.
+YGOPRODeck non ha i nomi italiani delle carte recenti, quindi l'app usa un indice compatto (circa 3 MB, 0,9 MB compresso) aggiornato una volta al mese (il giorno 1) da `.github/workflows/yugioh-index.yml` con `scripts/build-yugioh-index.mjs` e pubblicato sul branch `ygo-data`.
 
 - L'app lo scarica da `EXPO_PUBLIC_YGO_INDEX_URL` (vedi `src/catalog/config.ts`), lo salva in SQLite e lo aggiorna ogni 3 giorni.
 - **L'URL deve essere pubblico.** Con il repository privato `raw.githubusercontent.com` non è raggiungibile: pubblica il branch `ygo-data` in un repository pubblico (o su un altro host) e imposta l'URL in un file `.env`.

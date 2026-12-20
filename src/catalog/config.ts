@@ -9,4 +9,4 @@ export const YGO_INDEX_URL =
   'https://raw.githubusercontent.com/Giandujotto/WonderBinder/ygo-data/ygo-index.json';
 
 /** How old the local Yu-Gi-Oh! index may get before the app fetches a new one. */
-export const YGO_INDEX_MAX_AGE = 3 * 24 * 60 * 60 * 1000;
+export const YGO_INDEX_MAX_AGE = 7 * 24 * 60 * 60 * 1000;
