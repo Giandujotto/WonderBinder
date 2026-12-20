@@ -38,7 +38,7 @@ La prima esecuzione può chiedere di configurare/collegare il progetto EAS e le 
 - Lingua della copia scelta all'inserimento; in modifica set e versione si scelgono solo dal catalogo (il numero non si scrive a mano).
 - Filtri per rarità e colore a pulsanti; set, tipo e sottotipo (famiglia per One Piece, tipo mostro per Yu-Gi-Oh!) in menù a tendina con il numero di carte.
 - Ordinamento per data, nome, prezzo, set o numero; quantità +/− nella vista elenco; selezione multipla tenendo premuta una carta. Una copia identica già presente aumenta la quantità invece di creare una nuova riga.
-- Deck e gruppi dentro ogni raccoglitore: si creano con "＋ Nuovo", si riempiono dalla selezione multipla ("Aggiungi a…") o dalla scheda della carta. Una carta può stare in più deck o gruppi, ognuno con le sue copie; nei deck l'app indica quante copie mancano rispetto a quelle possedute. Eliminare un deck non toglie le carte dal raccoglitore.
+- Raccolte dentro ogni raccoglitore (deck, "Da scambiare"…): si creano con "＋ Raccolta" e si riempiono con "Scegli dalla collezione", dalla selezione multipla ("Aggiungi a…") o dalla scheda della carta. Ogni raccolta ha una parte principale e sezioni libere ("Comandante", "Side list", "Maybe list"…), ognuna con le sue copie; l'app indica quante copie mancano rispetto a quelle possedute. Eliminare una raccolta o una sezione non toglie le carte dal raccoglitore.
 
 ## Cataloghi (gratuiti, senza chiavi)
 

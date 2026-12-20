@@ -13,7 +13,7 @@ import type { CatalogCard, CatalogPrinting } from '../src/catalog/types';
 import { CardArt, Chip, IconButton, ScreenHeader, SectionLabel } from '../src/components/ui';
 import { Dropdown } from '../src/components/Dropdown';
 import { groupLabel } from '../src/components/Groups';
-import { groupsOfCard, listGroups, setGroupQuantity, type CardGroup } from '../src/db/groups';
+import { groupsOfCard, leaveGroup, listGroups, setGroupQuantity, type CardGroup } from '../src/db/groups';
 import { colors, radius, type } from '../src/theme';
 
 const EXTRAS_KEY = 'search:magic:extras';
@@ -218,11 +218,15 @@ export default function AddCardScreen() {
     setOpenMenu(null);
   };
 
-  /** Puts the card in a deck or group, or takes it out (saved at once, the card stays in the binder). */
+  /**
+   * Puts the card in the main part of a collection, or takes it out of every section of it
+   * (saved at once, the card stays in the binder).
+   */
   const toggleGroup = async (group: CardGroup) => {
     if (!existing) return;
     const copies = memberships.has(group.id) ? 0 : existing.quantity;
-    await setGroupQuantity(db, group.id, existing.id, copies);
+    if (copies) await setGroupQuantity(db, group.id, existing.id, copies);
+    else await leaveGroup(db, group.id, existing.id);
     setMemberships((current) => {
       const next = new Map(current);
       if (copies) next.set(group.id, copies);
@@ -505,7 +509,7 @@ export default function AddCardScreen() {
 
           {isEditing && groups.length > 0 && (
             <View style={styles.formBlock}>
-              <SectionLabel>DECK E GRUPPI</SectionLabel>
+              <SectionLabel>RACCOLTE</SectionLabel>
               <View style={styles.conditions}>
                 {groups.map((group) => (
                   <Chip
@@ -517,7 +521,7 @@ export default function AddCardScreen() {
                   />
                 ))}
               </View>
-              <Text style={styles.hint}>Tocca per aggiungere o togliere la carta. Le copie nel deck si cambiano dal deck.</Text>
+              <Text style={styles.hint}>Tocca per aggiungere la carta (nella parte principale) o toglierla da tutta la raccolta. Copie e sezioni si cambiano dalla raccolta.</Text>
             </View>
           )}
 

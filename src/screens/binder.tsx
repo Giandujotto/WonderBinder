@@ -11,8 +11,11 @@ import { normalizeText } from '../catalog/cache';
 import { CardArt, Chip, IconButton, ScreenHeader } from '../components/ui';
 import { Dropdown } from '../components/Dropdown';
 import { GroupCardPicker } from '../components/GroupCardPicker';
-import { AddToGroupPanel, GroupBar, groupLabel } from '../components/Groups';
-import { addCardsToGroup, createGroup, deleteGroup, listGroupContents, listGroups, removeCardsFromGroup, setGroupQuantity, updateGroup, type CardGroup, type GroupContents, type GroupKind } from '../db/groups';
+import { AddToGroupPanel, GroupBar, groupLabel, SectionBar } from '../components/Groups';
+import {
+  addCardsToGroup, createGroup, createSection, deleteGroup, deleteSection, listGroupContents, listGroups, listSections, MAIN_SECTION,
+  removeCardsFromGroup, renameGroup, renameSection, setGroupQuantity, type CardGroup, type GroupSection, type GroupSections,
+} from '../db/groups';
 import { typesOf } from '../catalog/cardTypes';
 import { confirmAction } from '../dialogs';
 import { colors, radius, type } from '../theme';
@@ -68,7 +71,9 @@ export default function BinderScreen() {
   const { width } = useWindowDimensions();
   const [allCards, setAllCards] = useState<BinderCard[]>([]);
   const [groups, setGroups] = useState<CardGroup[]>([]);
-  const [groupContents, setGroupContents] = useState<Map<number, GroupContents>>(() => new Map());
+  const [groupContents, setGroupContents] = useState<Map<number, GroupSections>>(() => new Map());
+  const [sections, setSections] = useState<GroupSection[]>([]);
+  const [activeSectionId, setActiveSectionId] = useState(MAIN_SECTION);
   const [activeGroupId, setActiveGroupId] = useState<number | null>(null);
   const [picking, setPicking] = useState(false);
   const [showAddTo, setShowAddTo] = useState(false);
@@ -111,46 +116,60 @@ export default function BinderScreen() {
   const tileWidth = Math.floor((contentWidth - gap * (columns - 1)) / columns);
 
   const refresh = useCallback(async () => {
-    const [found, foundGroups, contents] = await Promise.all([listCards(db, game.id), listGroups(db, game.id), listGroupContents(db, game.id)]);
+    const [found, foundGroups, contents, foundSections] = await Promise.all([
+      listCards(db, game.id), listGroups(db, game.id), listGroupContents(db, game.id), listSections(db, game.id),
+    ]);
     setAllCards(found);
     setGroups(foundGroups);
     setGroupContents(contents);
+    setSections(foundSections);
   }, [db, game.id]);
 
   const activeGroup = groups.find((group) => group.id === activeGroupId) ?? null;
-  const isDeck = activeGroup?.kind === 'deck';
+  const inGroup = activeGroup !== null;
+  const groupSections = useMemo(() => sections.filter((section) => section.groupId === activeGroupId), [sections, activeGroupId]);
+  const activeSection = groupSections.find((section) => section.id === activeSectionId) ?? null;
+  const sectionName = activeSection?.name ?? 'Principale';
+  /** Copies in each section of the open collection, for the section chips. */
+  const sectionCounts = useMemo(() => {
+    const counts = new Map<number, number>();
+    for (const [id, contents] of groupContents.get(activeGroupId ?? -1) ?? []) counts.set(id, [...contents.values()].reduce((sum, value) => sum + value, 0));
+    return counts;
+  }, [groupContents, activeGroupId]);
   /**
-   * The cards on screen: the whole binder, or the cards of the open deck/group with the copies it
-   * holds (`owned` keeps the copies in the collection, to show what a deck is missing).
+   * The cards on screen: the whole binder, or the cards of the open section of a collection with the
+   * copies it holds (`owned` keeps the copies in the binder, to show what is missing).
    */
   const cards = useMemo<ShownCard[]>(() => {
     if (!activeGroup) return allCards;
-    const contents = groupContents.get(activeGroup.id);
+    const contents = groupContents.get(activeGroup.id)?.get(activeSectionId);
     if (!contents) return [];
     return allCards
       .filter((card) => contents.has(card.id))
       .map((card) => ({ ...card, quantity: contents.get(card.id) ?? 1, owned: card.quantity }));
-  }, [allCards, activeGroup, groupContents]);
-  const missingCopies = isDeck ? cards.reduce((sum, card) => sum + Math.max(0, card.quantity - (card.owned ?? card.quantity)), 0) : 0;
+  }, [allCards, activeGroup, groupContents, activeSectionId]);
+  const missingCopies = inGroup ? cards.reduce((sum, card) => sum + Math.max(0, card.quantity - (card.owned ?? card.quantity)), 0) : 0;
 
   const showNotice = (text: string) => {
     setNotice(text);
     setTimeout(() => setNotice((current) => (current === text ? null : current)), 3500);
   };
-  const createNewGroup = async (value: { name: string; kind: GroupKind }) => {
-    const id = await createGroup(db, game.id, value.name, value.kind);
+  const createNewGroup = async (value: { name: string }) => {
+    const id = await createGroup(db, game.id, value.name);
     await refresh();
     return id;
   };
   /** Copies already in the open deck or group: the starting point of the picker. */
-  const activeContents = useMemo(() => new Map(activeGroupId === null ? [] : groupContents.get(activeGroupId) ?? []), [activeGroupId, groupContents]);
+  const activeContents = useMemo(
+    () => new Map(activeGroupId === null ? [] : groupContents.get(activeGroupId)?.get(activeSectionId) ?? []),
+    [activeGroupId, activeSectionId, groupContents],
+  );
   const savePicked = async (changes: { id: number; quantity: number }[]) => {
     if (!activeGroupId) return;
-    for (const change of changes) await setGroupQuantity(db, activeGroupId, change.id, change.quantity);
+    for (const change of changes) await setGroupQuantity(db, activeGroupId, change.id, change.quantity, activeSectionId);
     setPicking(false);
     await refresh();
-    const name = groups.find((group) => group.id === activeGroupId)?.name ?? '';
-    showNotice(`«${name}» aggiornato`);
+    showNotice(`«${sectionName}» aggiornata`);
   };
   const addSelectionTo = async (groupId: number, name: string) => {
     const chosen = allCards.filter((card) => selection.has(card.id));
@@ -287,7 +306,7 @@ export default function BinderScreen() {
   const confirmRemove = (card: BinderCard) => {
     if (activeGroup) {
       // Out of the deck or group only: the card stays in the binder.
-      void setGroupQuantity(db, activeGroup.id, card.id, 0).then(refresh);
+      void setGroupQuantity(db, activeGroup.id, card.id, 0, activeSectionId).then(refresh);
       return;
     }
     confirmAction('Rimuovere la carta?', `“${card.name}” verrà tolta dal raccoglitore.`, 'Rimuovi', async () => {
@@ -303,12 +322,15 @@ export default function BinderScreen() {
     // Shown at once; the database follows.
     if (activeGroup) {
       const groupId = activeGroup.id;
+      const sectionId = activeSectionId;
       setGroupContents((current) => {
         const next = new Map(current);
-        next.set(groupId, new Map(next.get(groupId)).set(card.id, card.quantity + delta));
+        const groupSectionsNow = new Map(next.get(groupId));
+        groupSectionsNow.set(sectionId, new Map(groupSectionsNow.get(sectionId)).set(card.id, card.quantity + delta));
+        next.set(groupId, groupSectionsNow);
         return next;
       });
-      await setGroupQuantity(db, groupId, card.id, card.quantity + delta);
+      await setGroupQuantity(db, groupId, card.id, card.quantity + delta, sectionId);
       return;
     }
     setAllCards((current) => current.map((item) => (item.id === card.id ? { ...item, quantity: item.quantity + delta } : item)));
@@ -317,7 +339,7 @@ export default function BinderScreen() {
   const removeSelected = () => {
     const ids = [...selection];
     if (activeGroup) {
-      void removeCardsFromGroup(db, activeGroup.id, ids).then(() => { clearSelection(); return refresh(); });
+      void removeCardsFromGroup(db, activeGroup.id, ids, activeSectionId).then(() => { clearSelection(); return refresh(); });
       return;
     }
     const copies = cards.filter((card) => selection.has(card.id)).reduce((sum, card) => sum + card.quantity, 0);
@@ -342,10 +364,23 @@ export default function BinderScreen() {
           groups={groups}
           activeId={activeGroup?.id ?? null}
           color={game.color}
-          onSelect={(id) => { setActiveGroupId(id); clearSelection(); }}
-          onCreate={async (value) => { setActiveGroupId(await createNewGroup(value)); }}
-          onUpdate={async (id, value) => { await updateGroup(db, id, value.name, value.kind); await refresh(); }}
+          onSelect={(id) => { setActiveGroupId(id); setActiveSectionId(MAIN_SECTION); clearSelection(); }}
+          onCreate={async (value) => { setActiveGroupId(await createNewGroup(value)); setActiveSectionId(MAIN_SECTION); }}
+          onUpdate={async (id, value) => { await renameGroup(db, id, value.name); await refresh(); }}
           onDelete={async (id) => { await deleteGroup(db, id); setActiveGroupId(null); await refresh(); }}
+        />
+      )}
+      {activeGroup && !selecting && (
+        <SectionBar
+          sections={groupSections}
+          activeId={activeSectionId}
+          mainId={MAIN_SECTION}
+          counts={sectionCounts}
+          color={game.color}
+          onSelect={(id) => { setActiveSectionId(id); clearSelection(); }}
+          onCreate={async (name) => { const id = await createSection(db, activeGroup.id, name); await refresh(); setActiveSectionId(id); }}
+          onRename={async (id, name) => { await renameSection(db, id, name); await refresh(); }}
+          onDelete={async (id) => { await deleteSection(db, id); setActiveSectionId(MAIN_SECTION); await refresh(); }}
         />
       )}
 
@@ -359,7 +394,7 @@ export default function BinderScreen() {
             <Text style={styles.summaryValue}>{cards.length}</Text>
             <Text style={type.caption}>diverse</Text>
           </View>
-          {isDeck && (
+          {inGroup && (
             <View style={styles.summaryStat}>
               <Text style={[styles.summaryValue, missingCopies > 0 && { color: colors.danger }]}>{missingCopies}</Text>
               <Text style={type.caption}>{missingCopies === 1 ? 'mancante' : 'mancanti'}</Text>
@@ -426,7 +461,7 @@ export default function BinderScreen() {
               />
               {!activeGroup && <Chip label="Aggiungi a…" active={showAddTo} color={game.color} onPress={() => setShowAddTo(!showAddTo)} />}
               <Pressable onPress={removeSelected} style={({ pressed }) => [styles.removeButton, pressed && styles.pressed]} accessibilityRole="button">
-                <Text style={styles.removeText}>{activeGroup ? (isDeck ? 'Togli dal deck' : 'Togli dal gruppo') : 'Rimuovi'}</Text>
+                <Text style={styles.removeText}>{activeGroup ? (activeSection ? 'Togli dalla sezione' : 'Togli dalla raccolta') : 'Rimuovi'}</Text>
               </Pressable>
               </View>
             </View>
@@ -502,11 +537,11 @@ export default function BinderScreen() {
         showsVerticalScrollIndicator={false}
         ListHeaderComponent={header}
         renderItem={({ item }) => viewMode === 'grid'
-          ? <GridCard card={item} deck={isDeck} game={game} width={tileWidth} price={priceOf(item)} selected={selection.has(item.id)} selecting={selecting} onPress={() => openCard(item)} onLongPress={() => toggleSelected(item)} />
-          : <ListCard card={item} deck={isDeck} game={game} price={priceOf(item)} selected={selection.has(item.id)} selecting={selecting} onPress={() => openCard(item)} onLongPress={() => toggleSelected(item)} onQuantity={(delta) => void changeQuantity(item, delta)} />}
+          ? <GridCard card={item} deck={inGroup} game={game} width={tileWidth} price={priceOf(item)} selected={selection.has(item.id)} selecting={selecting} onPress={() => openCard(item)} onLongPress={() => toggleSelected(item)} />
+          : <ListCard card={item} deck={inGroup} game={game} price={priceOf(item)} selected={selection.has(item.id)} selecting={selecting} onPress={() => openCard(item)} onLongPress={() => toggleSelected(item)} onQuantity={(delta) => void changeQuantity(item, delta)} />}
         ListEmptyComponent={allCards.length === 0 ? <EmptyBinder game={game} /> : activeGroup && cards.length === 0 ? (
           <View style={styles.noResults}>
-            <Text style={type.heading}>{groupLabel(activeGroup)} è vuoto</Text>
+            <Text style={type.heading}>{activeSection || groupSections.length ? `«${sectionName}» è vuota` : `${groupLabel(activeGroup)} è vuota`}</Text>
             <Text style={[type.body, styles.centerText]}>Scegli le carte dalla tua collezione.</Text>
             <Chip label="＋ Scegli dalla collezione" active={false} color={game.color} onPress={() => setPicking(true)} />
           </View>
@@ -523,8 +558,8 @@ export default function BinderScreen() {
         <GroupCardPicker
           visible={picking}
           game={game}
-          title={groupLabel(activeGroup)}
-          deck={isDeck}
+          title={activeSection ? `${groupLabel(activeGroup)} · ${activeSection.name}` : groupLabel(activeGroup)}
+          deck={inGroup}
           cards={allCards}
           current={activeContents}
           onCancel={() => setPicking(false)}
