@@ -3,6 +3,7 @@ import { Image, Pressable, StyleSheet, Text, View, type StyleProp, type ViewStyl
 import { router } from 'expo-router';
 import type { Game } from '../db/cards';
 import { imageSource } from '../net';
+import { useLocalImage } from '../imageCache';
 import { CARD_RATIO, colors, radius, type } from '../theme';
 
 export function ScreenHeader({ eyebrow, title, right, onBack }: { eyebrow?: string; title: string; right?: ReactNode; onBack?: () => void }) {
@@ -62,10 +63,12 @@ export function GameEmblem({ game, width, style }: { game: Game; width: number; 
 
 /** Card artwork with the game emblem as fallback, always at real card proportions. */
 export function CardArt({ uri, game, width, style }: { uri: string | null | undefined; game: Game; width: number; style?: StyleProp<ViewStyle> }) {
+  // Some catalogs (YGOPRODeck) are shown from a copy downloaded once; null while it downloads.
+  const shown = useLocalImage(uri);
   if (!uri) return <GameEmblem game={game} width={width} style={style} />;
   return (
     <View style={[styles.art, { width, height: Math.round(width / CARD_RATIO), backgroundColor: game.surface }, style]}>
-      <Image source={imageSource(uri)} style={StyleSheet.absoluteFill} resizeMode="cover" />
+      {shown ? <Image source={imageSource(shown)} style={StyleSheet.absoluteFill} resizeMode="cover" /> : null}
     </View>
   );
 }

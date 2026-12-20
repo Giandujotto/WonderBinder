@@ -2,8 +2,8 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 import { router, useFocusEffect, useLocalSearchParams } from 'expo-router';
 import { useSQLiteContext } from 'expo-sqlite';
 import { SafeAreaView } from 'react-native-safe-area-context';
-import { Alert, FlatList, Pressable, ScrollView, StyleSheet, Text, TextInput, useWindowDimensions, View } from 'react-native';
-import { BinderCard, getGame, listCards, removeCard, type Game } from '../db/cards';
+import { Alert, BackHandler, FlatList, Pressable, ScrollView, StyleSheet, Text, TextInput, useWindowDimensions, View } from 'react-native';
+import { BinderCard, getGame, listCards, removeCard, removeCards, setCardQuantity, type Game } from '../db/cards';
 import Storage from 'expo-sqlite/kv-store';
 import { getCardTraderPrices, getCardTraderToken, type PriceMatch } from '../catalog/cardtrader';
 import { getCardmarketPrices, type MarketPrice } from '../catalog/cardmarket';
@@ -28,6 +28,21 @@ const familiesOf = (card: BinderCard) => card.game === 'onepiece'
   : [];
 
 type PriceSource = 'cardmarket' | 'cardtrader';
+
+type SortMode = 'recent' | 'name' | 'price' | 'set' | 'number';
+const SORT_KEY = 'settings:binderSort';
+const SORTS: { id: SortMode; label: string }[] = [
+  { id: 'recent', label: 'Recenti' },
+  { id: 'name', label: 'Nome' },
+  { id: 'price', label: 'Prezzo' },
+  { id: 'set', label: 'Set' },
+  { id: 'number', label: 'Numero' },
+];
+const naturalCompare = (a: string | null | undefined, b: string | null | undefined) => {
+  if (!a) return b ? 1 : 0; // empty values last
+  if (!b) return -1;
+  return a.localeCompare(b, 'it', { numeric: true, sensitivity: 'base' });
+};
 const PRICE_SOURCE_KEY = 'settings:priceSource';
 
 /** The price shown for a card, from the chosen source. */
@@ -62,10 +77,20 @@ export default function BinderScreen() {
   const [marketPrices, setMarketPrices] = useState<Record<number, MarketPrice> | null>(null);
   const [hasCardTrader, setHasCardTrader] = useState(false);
   const [priceSource, setPriceSource] = useState<PriceSource>('cardmarket');
+  const [sort, setSort] = useState<SortMode>('recent');
+  const [showSort, setShowSort] = useState(false);
+  /** Cards chosen with a long press; while not empty, a tap selects instead of opening. */
+  const [selection, setSelection] = useState<Set<number>>(() => new Set());
+  const selecting = selection.size > 0;
 
   useEffect(() => {
     void Storage.getItem(PRICE_SOURCE_KEY).then((value) => { if (value === 'cardtrader') setPriceSource('cardtrader'); }).catch(() => undefined);
+    void Storage.getItem(SORT_KEY).then((value) => { if (SORTS.some((option) => option.id === value)) setSort(value as SortMode); }).catch(() => undefined);
   }, []);
+  const chooseSort = (mode: SortMode) => {
+    setSort(mode);
+    void Storage.setItem(SORT_KEY, mode).catch(() => undefined);
+  };
   const choosePriceSource = (source: PriceSource) => {
     setPriceSource(source);
     void Storage.setItem(PRICE_SOURCE_KEY, source).catch(() => undefined);
@@ -145,14 +170,67 @@ export default function BinderScreen() {
   const approximatePrices = loadedPrices ? cards.some((card) => priceOf(card)?.approximate) : false;
   const sourceLabel = source === 'cardtrader' ? 'CardTrader' : 'Cardmarket';
 
+  const sorted = (() => {
+    if (sort === 'recent') return filtered;
+    const list = [...filtered];
+    if (sort === 'name') list.sort((a, b) => naturalCompare(a.name, b.name));
+    if (sort === 'number') list.sort((a, b) => naturalCompare(a.collectorNumber, b.collectorNumber) || naturalCompare(a.name, b.name));
+    if (sort === 'set') list.sort((a, b) => naturalCompare(a.setName, b.setName) || naturalCompare(a.collectorNumber, b.collectorNumber));
+    if (sort === 'price') {
+      // Highest first; cards without a price at the end.
+      list.sort((a, b) => (priceOf(b)?.price ?? -1) - (priceOf(a)?.price ?? -1) || naturalCompare(a.name, b.name));
+    }
+    return list;
+  })();
+
   const resetFilters = () => { setRarity('all'); setExpansion('all'); setColor('all'); setCardType('all'); setFamily('all'); };
 
-  const openCard = (card: BinderCard) => router.push({ pathname: '/add-card', params: { game: game.id, cardId: String(card.id) } });
+  const toggleSelected = (card: BinderCard) => setSelection((current) => {
+    const next = new Set(current);
+    if (next.has(card.id)) next.delete(card.id);
+    else next.add(card.id);
+    return next;
+  });
+  const clearSelection = () => setSelection(new Set());
+  // Android back closes the selection before leaving the binder.
+  useEffect(() => {
+    if (!selecting) return;
+    const subscription = BackHandler.addEventListener('hardwareBackPress', () => {
+      setSelection(new Set());
+      return true;
+    });
+    return () => subscription.remove();
+  }, [selecting]);
+  const openCard = (card: BinderCard) => {
+    if (selecting) toggleSelected(card);
+    else router.push({ pathname: '/add-card', params: { game: game.id, cardId: String(card.id) } });
+  };
   const confirmRemove = (card: BinderCard) => {
     Alert.alert('Rimuovere la carta?', `“${card.name}” verrà tolta dal raccoglitore.`, [
       { text: 'Annulla', style: 'cancel' },
       { text: 'Rimuovi', style: 'destructive', onPress: async () => { await removeCard(db, card.id); await refresh(); } },
     ]);
+  };
+  const changeQuantity = async (card: BinderCard, delta: number) => {
+    if (card.quantity + delta <= 0) {
+      confirmRemove(card);
+      return;
+    }
+    // Shown at once; the database follows.
+    setCards((current) => current.map((item) => (item.id === card.id ? { ...item, quantity: item.quantity + delta } : item)));
+    await setCardQuantity(db, card.id, card.quantity + delta);
+  };
+  const removeSelected = () => {
+    const ids = [...selection];
+    const copies = cards.filter((card) => selection.has(card.id)).reduce((sum, card) => sum + card.quantity, 0);
+    Alert.alert(
+      `Rimuovere ${ids.length} ${ids.length === 1 ? 'carta' : 'carte'}?`,
+      `Verranno tolte dal raccoglitore ${copies} ${copies === 1 ? 'copia' : 'copie'} in tutto.`,
+      [
+        { text: 'Annulla', style: 'cancel' },
+        { text: 'Rimuovi', style: 'destructive', onPress: async () => { await removeCards(db, ids); clearSelection(); await refresh(); } },
+      ],
+    );
   };
 
   const header = (
@@ -217,13 +295,42 @@ export default function BinderScreen() {
             <IconButton label={viewMode === 'grid' ? '☰' : '▦'} accessibilityLabel={viewMode === 'grid' ? 'Vista elenco' : 'Vista griglia'} onPress={() => setViewMode(viewMode === 'grid' ? 'list' : 'grid')} />
           </View>
 
-          <View style={styles.filterBar}>
-            <Chip label={activeFilters ? `Filtri · ${activeFilters}` : 'Filtri'} active={showFilters || activeFilters > 0} color={game.color} onPress={() => setShowFilters(!showFilters)} />
-            {activeFilters > 0 && <Chip label="Azzera" active={false} onPress={resetFilters} />}
-            <Text style={styles.resultCount}>{filtered.length} {filtered.length === 1 ? 'risultato' : 'risultati'}</Text>
-          </View>
+          {selecting ? (
+            <View style={[styles.selectionBar, { borderColor: game.color }]}>
+              <Text style={styles.selectionCount} numberOfLines={1}>{selection.size} {selection.size === 1 ? 'selezionata' : 'selezionate'}</Text>
+              <Chip
+                label={selection.size === sorted.length ? 'Nessuna' : 'Tutte'}
+                active={false}
+                onPress={() => setSelection(selection.size === sorted.length ? new Set() : new Set(sorted.map((card) => card.id)))}
+              />
+              <Pressable onPress={removeSelected} style={({ pressed }) => [styles.removeButton, pressed && styles.pressed]} accessibilityRole="button">
+                <Text style={styles.removeText}>Rimuovi</Text>
+              </Pressable>
+              <IconButton label="×" accessibilityLabel="Annulla la selezione" onPress={clearSelection} />
+            </View>
+          ) : (
+            <View style={styles.filterBar}>
+              <Chip label={activeFilters ? `Filtri · ${activeFilters}` : 'Filtri'} active={showFilters || activeFilters > 0} color={game.color} onPress={() => { setShowFilters(!showFilters); setShowSort(false); }} />
+              <Chip label={`↕ ${SORTS.find((option) => option.id === sort)?.label}`} active={showSort || sort !== 'recent'} color={game.color} onPress={() => { setShowSort(!showSort); setShowFilters(false); }} />
+              {activeFilters > 0 && <Chip label="Azzera" active={false} onPress={resetFilters} />}
+              <Text style={styles.resultCount}>{filtered.length} {filtered.length === 1 ? 'risultato' : 'risultati'}</Text>
+            </View>
+          )}
 
-          {showFilters && (
+          {showSort && !selecting && (
+            <View style={styles.filters}>
+              <FilterRow
+                label="Ordina per"
+                value={sort}
+                onChange={(value) => chooseSort(value as SortMode)}
+                options={SORTS}
+                color={game.color}
+                hideAll
+              />
+            </View>
+          )}
+
+          {showFilters && !selecting && (
             <View style={styles.filters}>
               <FilterRow label="Rarità" value={rarity} onChange={setRarity} options={facets.rarities.map((v) => ({ value: v, label: v }))} color={game.color} />
               <FilterRow label="Set" value={expansion} onChange={setExpansion} options={facets.expansions.map((v) => ({ value: v, label: v }))} color={game.color} />
@@ -240,7 +347,8 @@ export default function BinderScreen() {
   return (
     <SafeAreaView style={styles.safeArea} edges={['top']}>
       <FlatList
-        data={filtered}
+        data={sorted}
+        extraData={selection}
         key={`${viewMode}-${columns}`}
         numColumns={viewMode === 'grid' ? columns : 1}
         columnWrapperStyle={viewMode === 'grid' ? { gap } : undefined}
@@ -249,8 +357,8 @@ export default function BinderScreen() {
         showsVerticalScrollIndicator={false}
         ListHeaderComponent={header}
         renderItem={({ item }) => viewMode === 'grid'
-          ? <GridCard card={item} game={game} width={tileWidth} price={priceOf(item)} onPress={() => openCard(item)} onLongPress={() => confirmRemove(item)} />
-          : <ListCard card={item} game={game} price={priceOf(item)} onPress={() => openCard(item)} onLongPress={() => confirmRemove(item)} />}
+          ? <GridCard card={item} game={game} width={tileWidth} price={priceOf(item)} selected={selection.has(item.id)} selecting={selecting} onPress={() => openCard(item)} onLongPress={() => toggleSelected(item)} />
+          : <ListCard card={item} game={game} price={priceOf(item)} selected={selection.has(item.id)} selecting={selecting} onPress={() => openCard(item)} onLongPress={() => toggleSelected(item)} onQuantity={(delta) => void changeQuantity(item, delta)} />}
         ListEmptyComponent={cards.length === 0 ? <EmptyBinder game={game} /> : (
           <View style={styles.noResults}>
             <Text style={type.heading}>Nessun risultato</Text>
@@ -258,19 +366,20 @@ export default function BinderScreen() {
             {activeFilters > 0 && <Chip label="Azzera filtri" active={false} onPress={resetFilters} />}
           </View>
         )}
-        ListFooterComponent={filtered.length > 0 ? <Text style={styles.footerHint}>Tocca una carta per modificarla · tienila premuta per rimuoverla</Text> : undefined}
+        ListFooterComponent={filtered.length > 0 ? <Text style={styles.footerHint}>{selecting ? 'Tocca le carte da selezionare' : 'Tocca una carta per modificarla · tienila premuta per selezionarne più di una'}</Text> : undefined}
       />
     </SafeAreaView>
   );
 }
 
-function FilterRow({ label, value, onChange, options, color }: { label: string; value: string; onChange: (v: string) => void; options: { value: string; label: string }[]; color: string }) {
+function FilterRow({ label, value, onChange, options, color, hideAll }: { label: string; value: string; onChange: (v: string) => void; options: { value?: string; id?: string; label: string }[]; color: string; hideAll?: boolean }) {
   if (!options.length) return null;
+  const choices = options.map((option) => ({ value: option.value ?? option.id ?? '', label: option.label }));
   return (
     <View style={styles.filterRow}>
       <Text style={styles.filterLabel}>{label}</Text>
       <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.filterOptions}>
-        {[{ value: 'all', label: 'Tutti' }, ...options].map((option) => (
+        {(hideAll ? choices : [{ value: 'all', label: 'Tutti' }, ...choices]).map((option) => (
           <Chip key={option.value} label={option.label} active={value === option.value} color={color} onPress={() => onChange(option.value)} />
         ))}
       </ScrollView>
@@ -285,13 +394,24 @@ function priceText(match: ShownPrice | undefined) {
   return `${match.approximate ? '≈ ' : ''}€ ${match.price.toFixed(2)}`;
 }
 
-function GridCard({ card, game, width, price, onPress, onLongPress }: { card: BinderCard; game: Game; width: number; price: ShownPrice | undefined; onPress: () => void; onLongPress: () => void }) {
+type CardProps = { card: BinderCard; game: Game; price: ShownPrice | undefined; selected: boolean; selecting: boolean; onPress: () => void; onLongPress: () => void };
+
+function SelectMark({ selected, color }: { selected: boolean; color: string }) {
+  return (
+    <View style={[styles.selectMark, selected && { backgroundColor: color, borderColor: color }]}>
+      {selected ? <Text style={styles.selectCheck}>✓</Text> : null}
+    </View>
+  );
+}
+
+function GridCard({ card, game, width, price, selected, selecting, onPress, onLongPress }: CardProps & { width: number }) {
   const priceLabel = priceText(price);
   return (
-    <Pressable onPress={onPress} onLongPress={onLongPress} delayLongPress={450} style={({ pressed }) => [styles.gridCard, { width }, pressed && styles.pressed]} accessibilityLabel={`${card.name}, ${card.quantity} copie`}>
+    <Pressable onPress={onPress} onLongPress={onLongPress} delayLongPress={400} style={({ pressed }) => [styles.gridCard, { width }, pressed && styles.pressed]} accessibilityLabel={`${card.name}, ${card.quantity} copie`} accessibilityState={{ selected }}>
       <View>
-        <CardArt uri={card.imageUri} game={game} width={width} />
+        <CardArt uri={card.imageUri} game={game} width={width} style={selecting && !selected ? styles.dimmed : undefined} />
         {card.quantity > 1 && <View style={styles.qtyBadge}><Text style={styles.qtyText}>×{card.quantity}</Text></View>}
+        {selecting && <View style={styles.selectCorner}><SelectMark selected={selected} color={game.color} /></View>}
       </View>
       <Text style={styles.gridName} numberOfLines={1}>{card.name}</Text>
       <Text style={styles.gridMeta} numberOfLines={1}>{priceLabel ?? card.collectorNumber ?? card.setName ?? ' '}</Text>
@@ -299,11 +419,12 @@ function GridCard({ card, game, width, price, onPress, onLongPress }: { card: Bi
   );
 }
 
-function ListCard({ card, game, price, onPress, onLongPress }: { card: BinderCard; game: Game; price: ShownPrice | undefined; onPress: () => void; onLongPress: () => void }) {
+function ListCard({ card, game, price, selected, selecting, onPress, onLongPress, onQuantity }: CardProps & { onQuantity: (delta: number) => void }) {
   const priceLabel = priceText(price);
   const altName = card.nameEn && card.nameEn !== card.name ? card.nameEn : null;
   return (
-    <Pressable onPress={onPress} onLongPress={onLongPress} delayLongPress={450} style={({ pressed }) => [styles.listCard, pressed && styles.pressed]}>
+    <Pressable onPress={onPress} onLongPress={onLongPress} delayLongPress={400} style={({ pressed }) => [styles.listCard, selected && { borderColor: game.color }, pressed && styles.pressed]} accessibilityState={{ selected }}>
+      {selecting && <SelectMark selected={selected} color={game.color} />}
       <CardArt uri={card.imageUri} game={game} width={54} />
       <View style={styles.listCopy}>
         <Text style={styles.listName} numberOfLines={1}>{card.name}</Text>
@@ -314,7 +435,19 @@ function ListCard({ card, game, price, onPress, onLongPress }: { card: BinderCar
         <Text style={styles.listMeta} numberOfLines={1}>{[card.rarity, card.condition, card.foil ? 'Foil' : null].filter(Boolean).join(' · ')}</Text>
       </View>
       <View style={styles.listSide}>
-        <Text style={[styles.listQty, { color: game.color }]}>×{card.quantity}</Text>
+        {selecting ? (
+          <Text style={[styles.listQty, { color: game.color }]}>×{card.quantity}</Text>
+        ) : (
+          <View style={styles.stepper}>
+            <Pressable onPress={() => onQuantity(-1)} hitSlop={6} style={({ pressed }) => [styles.stepButton, pressed && styles.pressed]} accessibilityLabel={card.quantity > 1 ? 'Togli una copia' : 'Rimuovi la carta'}>
+              <Text style={styles.stepText}>{card.quantity > 1 ? '−' : '×'}</Text>
+            </Pressable>
+            <Text style={[styles.listQty, { color: game.color }]}>{card.quantity}</Text>
+            <Pressable onPress={() => onQuantity(1)} hitSlop={6} style={({ pressed }) => [styles.stepButton, pressed && styles.pressed]} accessibilityLabel="Aggiungi una copia">
+              <Text style={styles.stepText}>+</Text>
+            </Pressable>
+          </View>
+        )}
         {priceLabel ? <Text style={styles.listPrice}>{priceLabel}</Text> : null}
         {price?.note ? <Text style={styles.listPriceNote} numberOfLines={2}>{price.note}</Text> : null}
       </View>
@@ -378,4 +511,15 @@ const styles = StyleSheet.create({
   noResults: { alignItems: 'center', gap: 10, paddingTop: 30 },
   centerText: { textAlign: 'center' },
   footerHint: { ...type.caption, textAlign: 'center', marginTop: 8 },
+  selectionBar: { flexDirection: 'row', alignItems: 'center', gap: 8, marginBottom: 14, padding: 8, paddingLeft: 12, borderRadius: radius.md, borderWidth: 1, backgroundColor: colors.surface },
+  selectionCount: { flex: 1, color: colors.text, fontSize: 14, fontWeight: '800' },
+  removeButton: { minHeight: 36, paddingHorizontal: 14, borderRadius: 999, backgroundColor: '#E0605A', alignItems: 'center', justifyContent: 'center' },
+  removeText: { color: '#1A0B0A', fontSize: 13, fontWeight: '900' },
+  selectMark: { width: 24, height: 24, borderRadius: 12, borderWidth: 2, borderColor: '#FFFFFFAA', backgroundColor: '#00000066', alignItems: 'center', justifyContent: 'center' },
+  selectCheck: { color: colors.accentInk, fontSize: 13, fontWeight: '900' },
+  selectCorner: { position: 'absolute', top: 5, left: 5 },
+  dimmed: { opacity: 0.55 },
+  stepper: { flexDirection: 'row', alignItems: 'center', gap: 6 },
+  stepButton: { width: 30, height: 30, borderRadius: 10, borderWidth: 1, borderColor: colors.border, alignItems: 'center', justifyContent: 'center' },
+  stepText: { color: colors.text, fontSize: 17, fontWeight: '800', marginTop: -1 },
 });

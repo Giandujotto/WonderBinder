@@ -50,3 +50,24 @@ export function rankByName<T extends { name: string; nameEn?: string }>(items: T
   };
   return [...items].sort((a, b) => score(a) - score(b) || a.name.length - b.name.length);
 }
+
+/**
+ * Deletes expired catalog responses from device storage, so the cache does not grow forever.
+ * Runs once per app start, in the background.
+ */
+export async function pruneCatalogCache(): Promise<number> {
+  const keys = (await Storage.getAllKeys()).filter((key) => key.startsWith('catalog:'));
+  const now = Date.now();
+  const expired: string[] = [];
+  for (const key of keys) {
+    try {
+      const stored = await Storage.getItem(key);
+      const entry = stored ? (JSON.parse(stored) as { expiresAt?: number }) : null;
+      if (!entry || typeof entry.expiresAt !== 'number' || entry.expiresAt <= now) expired.push(key);
+    } catch {
+      expired.push(key);
+    }
+  }
+  if (expired.length) await Storage.multiRemove(expired);
+  return expired.length;
+}

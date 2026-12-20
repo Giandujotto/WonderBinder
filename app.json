@@ -13,7 +13,7 @@
     "android": {
       "package": "com.wonderbinder.app",
       "adaptiveIcon": {
-        "backgroundColor": "#E6F4FE",
+        "backgroundColor": "#1C1A2A",
         "foregroundImage": "./assets/android-icon-foreground.png",
         "backgroundImage": "./assets/android-icon-background.png",
         "monochromeImage": "./assets/android-icon-monochrome.png"
@@ -37,7 +37,16 @@
           "recordAudioAndroid": false
         }
       ],
-      "expo-secure-store"
+      "expo-secure-store",
+      [
+        "expo-splash-screen",
+        {
+          "image": "./assets/splash-icon.png",
+          "imageWidth": 220,
+          "resizeMode": "contain",
+          "backgroundColor": "#1C1A2A"
+        }
+      ]
     ],
     "experiments": {
       "typedRoutes": true
@@ -52,6 +61,7 @@
         "projectId": "da2ead8c-b20e-414d-b563-da680b00544c"
       }
     },
-    "owner": "giandujotto"
+    "owner": "giandujotto",
+    "backgroundColor": "#14151A"
   }
 }

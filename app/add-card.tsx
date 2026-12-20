@@ -15,7 +15,7 @@ import {
   TextInput,
   View,
 } from 'react-native';
-import { addCard, CONDITIONS, GAMES, getCard, getGame, languagesFor, updateCard, type BinderCard, type GameId, type NewCard } from '../src/db/cards';
+import { addOrMergeCard, CONDITIONS, GAMES, getCard, getGame, languagesFor, updateCard, type BinderCard, type GameId, type NewCard } from '../src/db/cards';
 import { useCatalogProviders } from '../src/catalog';
 import { getCardmarketPrices, type MarketPrice } from '../src/catalog/cardmarket';
 import { bestPrinting, catalogFields, catalogImage, sameNumber, storedCatalogCard } from '../src/catalog/save';
@@ -235,10 +235,11 @@ export default function AddCardScreen() {
       let imageUri: string | null = existing?.imageUri ?? null;
       if (chosen && (!samePrinting || !imageUri || /^https?:/i.test(imageUri))) imageUri = (await catalogImage(chosen)) ?? imageUri;
 
+      let merged = false;
       if (existing) {
-        await updateCard(db, { ...existing, ...fields, ...copy, game, imageUri });
+        merged = (await updateCard(db, { ...existing, ...fields, ...copy, game, imageUri })) !== existing.id;
       } else {
-        await addCard(db, {
+        merged = await addOrMergeCard(db, {
           game,
           name: displayName,
           nameEn: null,
@@ -257,8 +258,17 @@ export default function AddCardScreen() {
           imageUri,
         });
       }
-      if (router.canGoBack()) router.back();
-      else router.replace({ pathname: '/binder', params: { game } });
+      const leave = () => {
+        if (router.canGoBack()) router.back();
+        else router.replace({ pathname: '/binder', params: { game } });
+      };
+      // (Alerts have no buttons on the web, so there it just goes back.)
+      if (merged && Platform.OS !== 'web') {
+        // The same copy was already in the binder: its quantity went up instead of a second row.
+        Alert.alert('Carta già presente', `Ho aggiunto ${quantity} ${quantity === 1 ? 'copia' : 'copie'} alla stessa carta già nel raccoglitore.`, [{ text: 'OK', onPress: leave }]);
+      } else {
+        leave();
+      }
     } catch (error) {
       console.error('Unable to save card', error);
       Alert.alert('Salvataggio non riuscito', 'La carta non è stata salvata. Riprova.');

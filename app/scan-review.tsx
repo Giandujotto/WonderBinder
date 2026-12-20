@@ -3,7 +3,7 @@ import { router, useLocalSearchParams } from 'expo-router';
 import { useSQLiteContext } from 'expo-sqlite';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { ActivityIndicator, Alert, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
-import { addCard, CONDITIONS, getGame, languagesFor, type GameId } from '../src/db/cards';
+import { addOrMergeCard, CONDITIONS, getGame, languagesFor, type GameId } from '../src/db/cards';
 import { useCatalogProviders } from '../src/catalog';
 import { catalogFields, catalogImage, sameNumber } from '../src/catalog/save';
 import type { CatalogPrinting } from '../src/catalog/types';
@@ -98,7 +98,7 @@ export default function ScanReviewScreen() {
         let chosen = item.printing;
         if (provider.resolve) chosen = await provider.resolve(chosen).catch(() => chosen);
         const fields = catalogFields(game, provider, chosen);
-        await addCard(db, {
+        await addOrMergeCard(db, {
           ...fields,
           language: item.language ?? fields.language,
           quantity: item.quantity,
@@ -110,7 +110,8 @@ export default function ScanReviewScreen() {
         });
         saved += 1;
       }
-      router.replace({ pathname: '/binder', params: { game } });
+      // Back to the binder underneath (opened from the binder or from "Aggiungi carta"), not a new one on top.
+      router.dismissTo({ pathname: '/binder', params: { game } });
     } catch (error) {
       console.error('Unable to save scanned cards', error);
       Alert.alert('Salvataggio non completo', `${saved} di ${items.length} carte sono state salvate. Riprova per le altre.`);

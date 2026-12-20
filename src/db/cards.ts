@@ -202,6 +202,53 @@ function cardParams(card: NewCard) {
   ] as const;
 }
 
+/**
+ * The row of the same copy already in the binder: same game, card and printing (catalog id, or name
+ * for hand-typed cards), set, number, language, condition and finish.
+ */
+export async function findSameCopy(db: SQLiteDatabase, card: NewCard, exceptId?: number): Promise<BinderCard | null> {
+  const row = await db.getFirstAsync<CardRow>(
+    `SELECT * FROM cards
+     WHERE game = ?
+       AND (CASE WHEN ? IS NULL THEN external_id IS NULL AND lower(name) = lower(?) ELSE external_id = ? END)
+       AND set_name IS ? AND collector_number IS ? AND language IS ? AND condition = ? AND foil = ?
+       AND id IS NOT ?
+     ORDER BY id LIMIT 1`,
+    card.game,
+    card.externalId, card.name.trim(), card.externalId,
+    card.setName, card.collectorNumber, card.language, card.condition, card.foil ? 1 : 0,
+    exceptId ?? null,
+  );
+  return row ? mapCard(row) : null;
+}
+
+/** Adds a card, or adds its copies to the same copy already in the binder. Returns true when merged. */
+export async function addOrMergeCard(db: SQLiteDatabase, card: NewCard): Promise<boolean> {
+  const same = await findSameCopy(db, card);
+  if (!same) {
+    await addCard(db, card);
+    return false;
+  }
+  await db.runAsync('UPDATE cards SET quantity = quantity + ? WHERE id = ?', card.quantity, same.id);
+  // The new download is not needed: the row keeps its own image.
+  if (card.imageUri && card.imageUri !== same.imageUri) deleteLocalImage(card.imageUri);
+  return true;
+}
+
+/** Changes the number of copies; 0 or less removes the card. */
+export async function setCardQuantity(db: SQLiteDatabase, id: number, quantity: number): Promise<void> {
+  if (quantity <= 0) {
+    await removeCard(db, id);
+    return;
+  }
+  await db.runAsync('UPDATE cards SET quantity = ? WHERE id = ?', quantity, id);
+}
+
+/** Removes several cards at once (and their saved images). */
+export async function removeCards(db: SQLiteDatabase, ids: number[]): Promise<void> {
+  for (const id of ids) await removeCard(db, id);
+}
+
 export async function addCard(db: SQLiteDatabase, card: NewCard): Promise<void> {
   await db.runAsync(
     `INSERT INTO cards (
@@ -212,7 +259,18 @@ export async function addCard(db: SQLiteDatabase, card: NewCard): Promise<void> 
   );
 }
 
-export async function updateCard(db: SQLiteDatabase, card: BinderCard): Promise<void> {
+/**
+ * Saves an edited card. If the edit makes it identical to another row (e.g. same condition now),
+ * the copies are moved onto that row and this one is removed. Returns the id that holds the card.
+ */
+export async function updateCard(db: SQLiteDatabase, card: BinderCard): Promise<number> {
+  const same = await findSameCopy(db, card, card.id);
+  if (same) {
+    await db.runAsync('UPDATE cards SET quantity = quantity + ? WHERE id = ?', card.quantity, same.id);
+    await removeCard(db, card.id);
+    if (card.imageUri && card.imageUri !== same.imageUri) deleteLocalImage(card.imageUri);
+    return same.id;
+  }
   const previous = await getCard(db, card.id);
   await db.runAsync(
     `UPDATE cards SET
@@ -224,6 +282,7 @@ export async function updateCard(db: SQLiteDatabase, card: BinderCard): Promise<
     card.id,
   );
   if (previous?.imageUri && previous.imageUri !== card.imageUri) deleteLocalImage(previous.imageUri);
+  return card.id;
 }
 
 export async function removeCard(db: SQLiteDatabase, id: number): Promise<void> {
