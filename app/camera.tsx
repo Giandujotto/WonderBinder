@@ -1,57 +1,145 @@
-import { useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { CameraView, useCameraPermissions } from 'expo-camera';
 import { router, useLocalSearchParams } from 'expo-router';
 import { useSQLiteContext } from 'expo-sqlite';
 import { File } from 'expo-file-system';
 import { SafeAreaView } from 'react-native-safe-area-context';
-import { ActivityIndicator, Alert, Platform, Pressable, StyleSheet, Text, View } from 'react-native';
+import { ActivityIndicator, Alert, Platform, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { getGame } from '../src/db/cards';
+import { CardArt } from '../src/components/ui';
 import { readCardText } from '../src/scanner/ocr';
 import { identifyCard } from '../src/scanner/identify';
-import { setPendingScan } from '../src/scanHandoff';
-import { colors } from '../src/theme';
+import { clearScannedCards, peekScannedCards, setScannedCards, type ScannedCard } from '../src/scanner/session';
+import { colors, radius } from '../src/theme';
 
 const SCAN_HINTS = {
-  magic: { title: 'Nome e codice in basso a sinistra', text: 'Inquadra tutta la carta con buona luce: leggo il nome e la riga “DMU • IT” con il numero.' },
-  yugioh: { title: 'Codice sotto l’illustrazione', text: 'Inquadra tutta la carta con buona luce: leggo il codice del set, es. MAMS-IT040.' },
-  onepiece: { title: 'Codice in basso a destra', text: 'Inquadra tutta la carta con buona luce: leggo il codice, es. OP01-024.' },
-  pokemon: { title: 'Nome in alto', text: 'Per Pokémon leggo il nome e ti mostro i risultati: scegli tu la stampa.' },
+  magic: 'Leggo il nome e la riga “DMU • IT” con il numero, in basso a sinistra.',
+  yugioh: 'Leggo il codice del set sotto l’illustrazione, es. MAMS-IT040.',
+  onepiece: 'Leggo il codice in basso a destra, es. OP01-024.',
+  pokemon: 'Leggo il nome in alto: tieni la carta dritta e ben illuminata.',
 } as const;
 
+/** Pause between two reads, so the phone stays responsive and the catalogs are not flooded. */
+const READ_PAUSE = 350;
+
+type Status = { kind: 'idle' | 'reading' | 'found' | 'again'; text: string };
+
 export default function CameraScreen() {
-  const params = useLocalSearchParams<{ game?: string; returnTo?: string }>();
+  const params = useLocalSearchParams<{ game?: string }>();
+  const db = useSQLiteContext();
+  const game = getGame(params.game);
   const cameraRef = useRef<CameraView>(null);
   const [permission, requestPermission] = useCameraPermissions();
   const [cameraReady, setCameraReady] = useState(false);
-  const [capturing, setCapturing] = useState(false);
+  const [running, setRunning] = useState(true);
+  // Coming back from the review keeps the cards already found.
+  const [initialCards] = useState<ScannedCard[]>(() => {
+    const carried = peekScannedCards();
+    return carried && carried.game === game.id ? carried.cards : [];
+  });
+  useEffect(() => clearScannedCards(), []);
+  const [cards, setCards] = useState<ScannedCard[]>(initialCards);
+  const [status, setStatus] = useState<Status>({ kind: 'idle', text: 'Inquadra una carta' });
 
-  const db = useSQLiteContext();
-  const game = getGame(params.game);
+  // The loop reads these through refs, so it never restarts while the list changes.
+  const runningRef = useRef(true);
+  const cardsRef = useRef<ScannedCard[]>(initialCards);
+  /** Last card read, to ignore the same card while it stays in front of the camera. */
+  const lastKey = useRef('');
+  /** A card recognized only by name must be read twice in a row before it counts. */
+  const pendingName = useRef('');
+  const mounted = useRef(true);
 
-  const capture = async () => {
-    if (!cameraRef.current || !cameraReady || capturing) return;
-    setCapturing(true);
-    try {
-      const picture = await cameraRef.current.takePictureAsync({ quality: 0.9 });
-      if (!picture?.uri) return;
-      // The photo is only read, never kept: the binder uses the catalog image.
-      const lines = await readCardText(picture.uri);
-      if (Platform.OS !== 'web') {
-        try { new File(picture.uri).delete(); } catch { /* temporary file, the OS clears it anyway */ }
-      }
-      if (!lines) {
-        Alert.alert('Riconoscimento non disponibile', 'Il riconoscimento delle carte funziona nell’app installata (development build), non in Expo Go o nel browser. Cerca la carta per nome.');
-        return;
-      }
-      setPendingScan(await identifyCard(db, game.id, lines));
-      if (params.returnTo === 'add-card') router.back();
-      else router.replace({ pathname: '/add-card', params: { game: game.id } });
-    } catch (error) {
-      console.error('Unable to scan card', error);
-      Alert.alert('Scansione non riuscita', 'Controlla la fotocamera e riprova, oppure cerca la carta per nome.');
-    } finally {
-      setCapturing(false);
+  useEffect(() => {
+    runningRef.current = running;
+  }, [running]);
+
+  const updateCards = (next: ScannedCard[]) => {
+    cardsRef.current = next;
+    setCards(next);
+  };
+
+  const readOnce = useCallback(async () => {
+    const camera = cameraRef.current;
+    if (!camera) return 'skip' as const;
+    const picture = await camera.takePictureAsync({ quality: 0.5, shutterSound: false });
+    if (!picture?.uri) return 'skip' as const;
+    // The photo is only read, never kept: the binder uses the catalog image.
+    const lines = await readCardText(picture.uri);
+    if (Platform.OS !== 'web') {
+      try { new File(picture.uri).delete(); } catch { /* temporary file, the OS clears it anyway */ }
     }
+    if (!lines) return 'unavailable' as const;
+    const result = await identifyCard(db, game.id, lines);
+    if (result.kind !== 'card') {
+      pendingName.current = '';
+      return 'nothing' as const;
+    }
+    const key = result.card.externalId;
+    if (result.via === 'name' && pendingName.current !== key) {
+      pendingName.current = key;
+      return 'nothing' as const;
+    }
+    pendingName.current = '';
+    const name = result.card.nameIt ?? result.card.name;
+    if (key === lastKey.current) return 'same' as const;
+    lastKey.current = key;
+    const existing = cardsRef.current.find((item) => item.key === key);
+    if (existing) {
+      if (mounted.current) setStatus({ kind: 'again', text: `${name} è già nella lista` });
+      return 'found' as const;
+    }
+    updateCards([{ key, card: result.card, via: result.via, quantity: 1 }, ...cardsRef.current]);
+    if (mounted.current) setStatus({ kind: 'found', text: `Trovata: ${name}` });
+    return 'found' as const;
+  }, [db, game.id]);
+
+  // Continuous reading: one photo after the other until the user pauses or finishes.
+  useEffect(() => {
+    mounted.current = true;
+    if (!cameraReady || !running) return;
+    let cancelled = false;
+    void (async () => {
+      while (!cancelled && runningRef.current && mounted.current) {
+        try {
+          const outcome = await readOnce();
+          if (outcome === 'unavailable') {
+            setRunning(false);
+            Alert.alert('Riconoscimento non disponibile', 'Il riconoscimento delle carte funziona nell’app installata, non in Expo Go o nel browser. Cerca la carta per nome.');
+            return;
+          }
+          if (outcome === 'nothing' && mounted.current) {
+            lastKey.current = '';
+            setStatus((current) => (current.kind === 'reading' ? current : { kind: 'reading', text: 'Cerco una carta…' }));
+          }
+        } catch (error) {
+          console.warn('Scanner read failed', error);
+        }
+        await new Promise((resolve) => setTimeout(resolve, READ_PAUSE));
+      }
+    })();
+    return () => { cancelled = true; };
+  }, [cameraReady, running, readOnce]);
+
+  useEffect(() => () => { mounted.current = false; runningRef.current = false; }, []);
+
+  const changeQuantity = (key: string, delta: number) => {
+    updateCards(cardsRef.current.map((item) => (item.key === key ? { ...item, quantity: Math.max(1, item.quantity + delta) } : item)));
+  };
+  const remove = (key: string) => {
+    if (lastKey.current === key) lastKey.current = '';
+    updateCards(cardsRef.current.filter((item) => item.key !== key));
+  };
+
+  const finish = () => {
+    runningRef.current = false;
+    setRunning(false);
+    if (!cardsRef.current.length) {
+      router.back();
+      return;
+    }
+    setScannedCards(game.id, cardsRef.current);
+    router.replace({ pathname: '/scan-review', params: { game: game.id } });
   };
 
   if (!permission) {
@@ -64,44 +152,71 @@ export default function CameraScreen() {
         <Pressable onPress={() => router.back()} style={styles.closeButton}><Text style={styles.closeText}>×</Text></Pressable>
         <View style={styles.permissionContent}>
           <Text style={styles.permissionIcon}>⌾</Text>
-          <Text style={styles.permissionTitle}>Una foto alla volta.</Text>
-          <Text style={styles.permissionDescription}>Consenti a WonderBinder di accedere alla fotocamera per riconoscere le carte dalla scritta stampata. Le foto non vengono salvate.</Text>
+          <Text style={styles.permissionTitle}>Scansione continua</Text>
+          <Text style={styles.permissionDescription}>Consenti a WonderBinder di usare la fotocamera: riconosce le carte che inquadri, una dopo l’altra. Le foto non vengono salvate.</Text>
           <Pressable onPress={requestPermission} style={styles.permissionButton}><Text style={styles.permissionButtonText}>Consenti fotocamera</Text></Pressable>
         </View>
       </SafeAreaView>
     );
   }
 
+  const statusColor = status.kind === 'found' ? game.color : status.kind === 'again' ? colors.textSecondary : colors.text;
+
   return (
     <View style={styles.screen}>
       <CameraView ref={cameraRef} style={StyleSheet.absoluteFill} facing="back" onCameraReady={() => setCameraReady(true)} />
       <SafeAreaView style={styles.overlay} edges={['top', 'bottom']}>
         <View style={styles.header}>
-          <Pressable onPress={() => router.back()} style={styles.closeButton}><Text style={styles.closeText}>×</Text></Pressable>
+          <Pressable onPress={() => router.back()} style={styles.closeButton} accessibilityLabel="Chiudi lo scanner"><Text style={styles.closeText}>×</Text></Pressable>
           <View style={styles.headerText}>
-            <Text style={styles.headerEyebrow}>SCANNER · {game.label.toUpperCase()}</Text>
-            <Text style={styles.headerTitle}>Inquadra la carta</Text>
+            <Text style={[styles.headerEyebrow, { color: game.color }]}>SCANNER · {game.label.toUpperCase()}</Text>
+            <Text style={styles.headerTitle}>{running ? 'Passa le carte una alla volta' : 'Scansione in pausa'}</Text>
           </View>
-          <View style={styles.headerSpacer} />
         </View>
+
         <View style={styles.frameArea} pointerEvents="none">
-          <View style={styles.scanFrame}>
-            <View style={[styles.corner, styles.cornerTL]} />
-            <View style={[styles.corner, styles.cornerTR]} />
-            <View style={[styles.corner, styles.cornerBL]} />
-            <View style={[styles.corner, styles.cornerBR]} />
-            <View style={styles.scanLine} />
+          <View style={[styles.scanFrame, { borderColor: status.kind === 'found' ? game.color : '#FFFFFF88' }]}>
+            <View style={[styles.corner, styles.cornerTL, { borderColor: game.color }]} />
+            <View style={[styles.corner, styles.cornerTR, { borderColor: game.color }]} />
+            <View style={[styles.corner, styles.cornerBL, { borderColor: game.color }]} />
+            <View style={[styles.corner, styles.cornerBR, { borderColor: game.color }]} />
           </View>
-          <Text style={styles.frameLabel}>ALLINEA QUI IL FRONTE DELLA CARTA</Text>
+          <View style={styles.statusPill}>
+            {running && status.kind !== 'found' ? <ActivityIndicator size="small" color={game.color} /> : null}
+            <Text style={[styles.statusText, { color: statusColor }]} numberOfLines={1}>{running ? status.text : 'In pausa'}</Text>
+          </View>
         </View>
+
         <View style={styles.bottomPanel}>
-          <Text style={styles.hintTitle}>{SCAN_HINTS[game.id].title}</Text>
-          <Text style={styles.hintText}>{SCAN_HINTS[game.id].text}</Text>
-          <Pressable onPress={capture} disabled={!cameraReady || capturing} style={[styles.captureButton, (!cameraReady || capturing) && styles.captureDisabled]} accessibilityLabel="Scansiona la carta">
-            {capturing ? <ActivityIndicator color={colors.background} /> : <View style={styles.captureInner} />}
-          </Pressable>
-          <Text style={styles.captureLabel}>{capturing ? 'RICONOSCO LA CARTA…' : 'SCANSIONA'}</Text>
-          <Text style={styles.recognitionNote}>La foto serve solo a riconoscere la carta e non viene salvata.</Text>
+          <Text style={styles.hintText}>{SCAN_HINTS[game.id]}</Text>
+          {cards.length > 0 && (
+            <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.found}>
+              {cards.map((item) => (
+                <View key={item.key} style={styles.foundCard}>
+                  <CardArt uri={item.card.thumbnailUrl ?? item.card.imageUrl} game={game} width={58} />
+                  <Text style={styles.foundName} numberOfLines={1}>{item.card.nameIt ?? item.card.name}</Text>
+                  <View style={styles.foundActions}>
+                    <Pressable onPress={() => (item.quantity > 1 ? changeQuantity(item.key, -1) : remove(item.key))} hitSlop={6} accessibilityLabel="Togli una copia">
+                      <Text style={styles.foundAction}>{item.quantity > 1 ? '−' : '×'}</Text>
+                    </Pressable>
+                    <Text style={styles.foundQty}>{item.quantity}</Text>
+                    <Pressable onPress={() => changeQuantity(item.key, 1)} hitSlop={6} accessibilityLabel="Aggiungi una copia">
+                      <Text style={styles.foundAction}>+</Text>
+                    </Pressable>
+                  </View>
+                </View>
+              ))}
+            </ScrollView>
+          )}
+          <View style={styles.controls}>
+            <Pressable onPress={() => setRunning(!running)} disabled={!cameraReady} style={({ pressed }) => [styles.pauseButton, pressed && styles.pressed]}>
+              <Text style={styles.pauseText}>{running ? 'Pausa' : 'Riprendi'}</Text>
+            </Pressable>
+            <Pressable onPress={finish} style={({ pressed }) => [styles.finishButton, { backgroundColor: game.color }, pressed && styles.pressed]}>
+              <Text style={styles.finishText}>{cards.length ? `Fine · rivedi ${cards.length}` : 'Chiudi'}</Text>
+            </Pressable>
+          </View>
+          <Text style={styles.recognitionNote}>Le foto servono solo a riconoscere le carte e non vengono salvate.</Text>
         </View>
       </SafeAreaView>
     </View>
@@ -111,32 +226,38 @@ export default function CameraScreen() {
 const styles = StyleSheet.create({
   screen: { flex: 1, backgroundColor: colors.background },
   overlay: { flex: 1, justifyContent: 'space-between' },
+  pressed: { opacity: 0.75 },
   loading: { flex: 1, backgroundColor: colors.background, justifyContent: 'center', alignItems: 'center' },
   loadingText: { color: colors.text, fontSize: 14 },
   header: { flexDirection: 'row', alignItems: 'center', paddingHorizontal: 20, paddingTop: 8 },
   closeButton: { width: 42, height: 42, borderRadius: 14, backgroundColor: '#101510E8', borderWidth: 1, borderColor: '#FFFFFF33', alignItems: 'center', justifyContent: 'center' },
   closeText: { color: '#F3F4EF', fontSize: 26, lineHeight: 29, marginTop: -3 },
-  headerText: { flex: 1, marginLeft: 12 },
-  headerEyebrow: { color: colors.accent, fontSize: 11, letterSpacing: 1.7, fontWeight: '800' },
-  headerTitle: { color: colors.text, fontSize: 19, fontWeight: '800', marginTop: 3 },
-  headerSpacer: { width: 42 },
-  frameArea: { alignItems: 'center', marginTop: 20 },
-  scanFrame: { width: 250, height: 350, borderRadius: 23, borderWidth: 1, borderColor: '#FFFFFF88', backgroundColor: '#FFFFFF05', overflow: 'hidden' },
-  corner: { position: 'absolute', width: 27, height: 27, borderColor: colors.accent, borderWidth: 3 },
+  headerText: { flex: 1, marginLeft: 12, backgroundColor: '#14151AB0', paddingHorizontal: 10, paddingVertical: 6, borderRadius: 10 },
+  headerEyebrow: { fontSize: 11, letterSpacing: 1.7, fontWeight: '800' },
+  headerTitle: { color: colors.text, fontSize: 17, fontWeight: '800', marginTop: 2 },
+  frameArea: { alignItems: 'center' },
+  scanFrame: { width: 230, height: 322, borderRadius: 20, borderWidth: 1, backgroundColor: '#FFFFFF05' },
+  corner: { position: 'absolute', width: 27, height: 27, borderWidth: 3 },
   cornerTL: { left: -1, top: -1, borderBottomWidth: 0, borderRightWidth: 0, borderTopLeftRadius: 12 },
   cornerTR: { right: -1, top: -1, borderBottomWidth: 0, borderLeftWidth: 0, borderTopRightRadius: 12 },
   cornerBL: { left: -1, bottom: -1, borderTopWidth: 0, borderRightWidth: 0, borderBottomLeftRadius: 12 },
   cornerBR: { right: -1, bottom: -1, borderTopWidth: 0, borderLeftWidth: 0, borderBottomRightRadius: 12 },
-  scanLine: { position: 'absolute', top: '48%', left: 12, right: 12, height: 1, backgroundColor: '#B9A8D277' },
-  frameLabel: { color: colors.text, fontSize: 11, letterSpacing: 1.3, fontWeight: '700', marginTop: 16, backgroundColor: '#14151AE8', paddingHorizontal: 10, paddingVertical: 6, borderRadius: 7 },
-  bottomPanel: { alignItems: 'center', paddingHorizontal: 27, paddingTop: 19, paddingBottom: 8, backgroundColor: '#14151AE8', borderTopWidth: 1, borderColor: '#FFFFFF1C' },
-  hintTitle: { color: colors.text, fontSize: 16, fontWeight: '800' },
-  hintText: { color: colors.textSecondary, fontSize: 13, lineHeight: 19, textAlign: 'center', maxWidth: 280, marginTop: 5 },
-  captureButton: { width: 67, height: 67, borderRadius: 34, borderWidth: 3, borderColor: '#FFFFFF', alignItems: 'center', justifyContent: 'center', marginTop: 17 },
-  captureDisabled: { opacity: 0.5 },
-  captureInner: { width: 51, height: 51, borderRadius: 26, backgroundColor: colors.accent },
-  captureLabel: { color: colors.accent, fontSize: 11, fontWeight: '900', letterSpacing: 1.5, marginTop: 7 },
-  recognitionNote: { color: colors.muted, fontSize: 12, textAlign: 'center', marginTop: 11, marginBottom: 2 },
+  statusPill: { flexDirection: 'row', alignItems: 'center', gap: 8, maxWidth: 300, marginTop: 14, backgroundColor: '#14151AE8', paddingHorizontal: 12, paddingVertical: 8, borderRadius: 999 },
+  statusText: { fontSize: 13, fontWeight: '800', flexShrink: 1 },
+  bottomPanel: { paddingHorizontal: 18, paddingTop: 14, paddingBottom: 8, backgroundColor: '#14151AF0', borderTopWidth: 1, borderColor: '#FFFFFF1C' },
+  hintText: { color: colors.textSecondary, fontSize: 13, lineHeight: 18, textAlign: 'center' },
+  found: { gap: 10, paddingTop: 12 },
+  foundCard: { width: 76, alignItems: 'center' },
+  foundName: { color: colors.text, fontSize: 11, fontWeight: '700', marginTop: 4, maxWidth: 76 },
+  foundActions: { flexDirection: 'row', alignItems: 'center', gap: 10, marginTop: 2 },
+  foundAction: { color: colors.textSecondary, fontSize: 20, fontWeight: '700', paddingHorizontal: 2 },
+  foundQty: { color: colors.text, fontSize: 13, fontWeight: '900' },
+  controls: { flexDirection: 'row', gap: 10, marginTop: 14 },
+  pauseButton: { minHeight: 50, paddingHorizontal: 18, borderRadius: radius.md, borderWidth: 1, borderColor: colors.borderStrong, alignItems: 'center', justifyContent: 'center' },
+  pauseText: { color: colors.text, fontSize: 15, fontWeight: '800' },
+  finishButton: { flex: 1, minHeight: 50, borderRadius: radius.md, alignItems: 'center', justifyContent: 'center' },
+  finishText: { color: colors.accentInk, fontSize: 15, fontWeight: '900' },
+  recognitionNote: { color: colors.muted, fontSize: 11, textAlign: 'center', marginTop: 10 },
   permissionScreen: { flex: 1, backgroundColor: colors.background, paddingTop: 8, paddingHorizontal: 20 },
   permissionContent: { flex: 1, justifyContent: 'center', alignItems: 'center', paddingHorizontal: 12 },
   permissionIcon: { color: colors.accent, fontSize: 45, marginBottom: 16 },

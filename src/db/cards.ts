@@ -27,6 +27,21 @@ export const CONDITIONS = [
   { id: 'Poor', short: 'PO' },
 ] as const;
 
+/** Printed languages offered when adding a card. One Piece is printed in English, Japanese and French. */
+export const LANGUAGES = [
+  { id: 'it', label: 'Italiano' },
+  { id: 'en', label: 'Inglese' },
+  { id: 'fr', label: 'Francese' },
+  { id: 'de', label: 'Tedesco' },
+  { id: 'es', label: 'Spagnolo' },
+  { id: 'pt', label: 'Portoghese' },
+  { id: 'ja', label: 'Giapponese' },
+] as const;
+
+export function languagesFor(game: GameId) {
+  return game === 'onepiece' ? LANGUAGES.filter((language) => ['en', 'ja', 'fr'].includes(language.id)) : LANGUAGES;
+}
+
 export type BinderCard = {
   id: number;
   game: GameId;

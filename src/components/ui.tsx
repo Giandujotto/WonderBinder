@@ -2,6 +2,7 @@ import type { ReactNode } from 'react';
 import { Image, Pressable, StyleSheet, Text, View, type StyleProp, type ViewStyle } from 'react-native';
 import { router } from 'expo-router';
 import type { Game } from '../db/cards';
+import { imageSource } from '../net';
 import { CARD_RATIO, colors, radius, type } from '../theme';
 
 export function ScreenHeader({ eyebrow, title, right, onBack }: { eyebrow?: string; title: string; right?: ReactNode; onBack?: () => void }) {
@@ -64,7 +65,7 @@ export function CardArt({ uri, game, width, style }: { uri: string | null | unde
   if (!uri) return <GameEmblem game={game} width={width} style={style} />;
   return (
     <View style={[styles.art, { width, height: Math.round(width / CARD_RATIO), backgroundColor: game.surface }, style]}>
-      <Image source={{ uri }} style={StyleSheet.absoluteFill} resizeMode="cover" />
+      <Image source={imageSource(uri)} style={StyleSheet.absoluteFill} resizeMode="cover" />
     </View>
   );
 }

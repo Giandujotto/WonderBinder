@@ -33,7 +33,9 @@ La prima esecuzione può chiedere di configurare/collegare il progetto EAS e le 
 - Home con un raccoglitore per gioco (Magic, Yu-Gi-Oh!, One Piece, Pokémon): ogni riquadro mostra le ultime carte aggiunte.
 - Raccoglitore con ricerca (anche per nome inglese o numero), filtri per rarità, set, tipo e, per Magic, colore; vista griglia o elenco. Tocca per modificare, tieni premuto per rimuovere (l'immagine salvata viene cancellata).
 - Aggiunta carta: cerca per nome in italiano o inglese, poi scegli set e versione; in alternativa inserimento manuale.
-- Scanner (pulsante ◎): fotografa la carta e la riconosce dal testo stampato, sul telefono e offline. Yu-Gi-Oh! dal codice del set (es. MAMS-IT040), Magic da set e numero in basso a sinistra (es. DMU • IT, 0123) o dal nome, One Piece dal codice (es. OP01-024); per Pokémon legge solo il nome e mostra i risultati. La foto non viene salvata: nel raccoglitore va l'immagine del catalogo.
+- Scanner continuo (pulsante ◎): inquadra le carte una dopo l'altra, senza premere nulla, finché non tocchi "Fine". Le riconosce dal testo stampato, sul telefono e offline: Yu-Gi-Oh! dal codice del set (es. MAMS-IT040), Magic da set e numero in basso a sinistra (es. DMU • IT, 0123) o dal nome, One Piece dal codice (es. OP01-024), Pokémon dal nome. Poi un riepilogo permette di correggere set, versione, lingua, condizione, finitura e quantità prima di inserirle tutte insieme. Le foto non vengono salvate: nel raccoglitore va l'immagine del catalogo.
+- Lingua della copia scelta all'inserimento; in modifica set e versione si scelgono solo dal catalogo (il numero non si scrive a mano).
+- Filtri per rarità, set, colore (Magic e One Piece), tipo e famiglia (One Piece).
 
 ## Cataloghi (gratuiti, senza chiavi)
 
@@ -55,7 +57,11 @@ YGOPRODeck non ha i nomi italiani delle carte recenti, quindi l'app usa un indic
 - Finché l'indice non è disponibile la ricerca usa YGOPRODeck online (meno nomi italiani recenti).
 - Per generarlo a mano: `node scripts/build-yugioh-index.mjs` (scarica il dump, ~160 MB, e scrive `ygo-index.json`).
 
-### Prezzi (facoltativi)
+### Prezzi
+
+**Cardmarket** (sempre, senza token): il prezzo trend di Cardmarket ripubblicato dai cataloghi gratuiti, Scryfall per Magic (stampa inglese dello stesso numero, foil o normale), TCGdex per Pokémon (normale o holo) e YGOPRODeck per Yu-Gi-Oh! (un prezzo per carta: il minimo tra le stampe). Per One Piece non c’è una fonte gratuita: in modifica resta il link alla ricerca su Cardmarket. Cardmarket non ha un’API pubblica per app come questa, e le sue pagine non vengono lette.
+
+**CardTrader** (facoltativo):
 
 Con un token personale CardTrader (Impostazioni ⚙ nella home) i raccoglitori mostrano il prezzo dell’offerta più simile alla tua copia: stessa lingua, poi condizione più vicina, poi stessa finitura (foil/normale); se non ce ne sono, inglese e poi altre lingue. Fra offerte ugualmente simili vale la più economica; le copie gradate sono escluse. Quando l’offerta differisce, il prezzo è marcato con ≈ e la vista elenco dice cosa cambia (es. “inglese · SP”). Per Magic la stampa è riconosciuta esattamente tramite l’id Scryfall. Il token resta cifrato sul dispositivo. Non si fa scraping di marketplace.
 

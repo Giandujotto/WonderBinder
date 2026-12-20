@@ -1,12 +1,12 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
-import { router, useFocusEffect, useLocalSearchParams } from 'expo-router';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { router, useLocalSearchParams } from 'expo-router';
 import { useSQLiteContext } from 'expo-sqlite';
-import { Directory, File, Paths } from 'expo-file-system';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import {
   ActivityIndicator,
   Alert,
   KeyboardAvoidingView,
+  Linking,
   Platform,
   Pressable,
   ScrollView,
@@ -15,27 +15,18 @@ import {
   TextInput,
   View,
 } from 'react-native';
-import { addCard, CONDITIONS, GAMES, getCard, getGame, updateCard, type BinderCard, type GameId, type NewCard } from '../src/db/cards';
-import { storedExternalId, useCatalogProviders } from '../src/catalog';
+import { addCard, CONDITIONS, GAMES, getCard, getGame, languagesFor, updateCard, type BinderCard, type GameId, type NewCard } from '../src/db/cards';
+import { useCatalogProviders } from '../src/catalog';
+import { getCardmarketPrices, type MarketPrice } from '../src/catalog/cardmarket';
+import { bestPrinting, catalogFields, catalogImage, sameNumber, storedCatalogCard } from '../src/catalog/save';
 import type { CatalogCard, CatalogPrinting } from '../src/catalog/types';
 import { CardArt, Chip, IconButton, ScreenHeader, SectionLabel } from '../src/components/ui';
-import { takePendingScan } from '../src/scanHandoff';
+import { Dropdown } from '../src/components/Dropdown';
 import { colors, radius, type } from '../src/theme';
 
 const setKeyOf = (printing: CatalogPrinting) => printing.setId ?? printing.setCode ?? printing.setName ?? printing.externalId;
 const numberLabel = (printing: CatalogPrinting | undefined) =>
   printing ? printing.collectorNumberLabel ?? (printing.collectorNumber ? `#${printing.collectorNumber}` : '—') : '—';
-
-/** Keeps a copy of the catalog image on the device, so the binder works offline. */
-async function saveImageLocally(uri: string, prefix: string): Promise<string> {
-  if (Platform.OS === 'web') return uri;
-  const directory = new Directory(Paths.document, 'card-photos');
-  if (!directory.exists) directory.create({ intermediates: true });
-  const extension = uri.split('?')[0].match(/\.(jpe?g|png|webp)$/i)?.[0] ?? '.jpg';
-  const target = new File(directory, `${prefix}-${Date.now()}${extension}`);
-  await File.downloadFileAsync(uri, target);
-  return target.uri;
-}
 
 export default function AddCardScreen() {
   const db = useSQLiteContext();
@@ -52,6 +43,10 @@ export default function AddCardScreen() {
   const [quantity, setQuantity] = useState(1);
   const [condition, setCondition] = useState('Near Mint');
   const [foil, setFoil] = useState(false);
+  const [language, setLanguage] = useState<string | null>(null);
+  /** Set when a saved card is reopened: its language is the owned copy's, not the catalog's. */
+  const keepLanguage = useRef(false);
+  const [market, setMarket] = useState<MarketPrice | null>(null);
 
   const [query, setQuery] = useState('');
   const [results, setResults] = useState<CatalogCard[]>([]);
@@ -65,7 +60,6 @@ export default function AddCardScreen() {
   const [selectedPrintingId, setSelectedPrintingId] = useState('');
   const [openMenu, setOpenMenu] = useState<'set' | 'printing' | null>(null);
   const [saving, setSaving] = useState(false);
-  const [scanNote, setScanNote] = useState('');
 
   const currentGame = getGame(game);
   const provider = providers[game];
@@ -83,35 +77,17 @@ export default function AddCardScreen() {
       setQuantity(card.quantity);
       setCondition(card.condition);
       setFoil(card.foil);
+      setLanguage(card.language);
+      // Catalog cards reopen on the catalog: set and version are chosen from a list, never typed.
+      const catalogCard = storedCatalogCard(card);
+      if (catalogCard) {
+        keepLanguage.current = true;
+        setPrintingsLoading(true);
+        setSelected(catalogCard);
+      }
+      void getCardmarketPrices([card]).then((prices) => setMarket(prices[card.id] ?? null)).catch(() => undefined);
     });
   }, [db, editingId, isEditing]);
-
-  // A card recognized by the scanner comes back through the hand-off store.
-  useFocusEffect(useCallback(() => {
-    const scan = takePendingScan();
-    if (!scan) return;
-    setOpenMenu(null);
-    setResults([]);
-    if (scan.kind === 'card') {
-      setPrintings([]);
-      setSelectedSetKey('');
-      setSelectedPrintingId('');
-      setPrintingsNote('');
-      setPrintingsLoading(true);
-      setSelected(scan.card);
-      setName(scan.card.nameIt ?? scan.card.name);
-      setQuery('');
-      setScanNote(scan.via === 'code'
-        ? 'Riconosciuta dal codice stampato: controlla set e versione.'
-        : 'Riconosciuta dal nome: scegli set e versione della tua copia.');
-    } else {
-      setSelected(null);
-      setQuery(scan.query);
-      setScanNote(scan.query
-        ? 'Non ho riconosciuto la carta con certezza: ho cercato il nome letto, scegli tra i risultati.'
-        : 'Non sono riuscito a leggere la carta: riprova con più luce o cerca per nome.');
-    }
-  }, []));
 
   // Debounced catalog search.
   useEffect(() => {
@@ -147,12 +123,12 @@ export default function AddCardScreen() {
       .then((found) => {
         if (controller.signal.aborted) return;
         const ordered = [...found].sort((a, b) => (b.setReleasedAt ?? '').localeCompare(a.setReleasedAt ?? ''));
-        const preferred = ordered.find((p) => p.externalId === selected.externalId)
-          ?? ordered.find((p) => p.language === 'it')
-          ?? ordered[0];
+        const preferred = bestPrinting(game, ordered, selected) ?? ordered[0];
         setPrintings(ordered);
         setSelectedSetKey(preferred ? setKeyOf(preferred) : '');
         setSelectedPrintingId(preferred?.externalId ?? '');
+        if (!keepLanguage.current) setLanguage(preferred?.language ?? null);
+        keepLanguage.current = false;
       })
       .catch((error) => {
         if (controller.signal.aborted) return;
@@ -166,6 +142,7 @@ export default function AddCardScreen() {
         if (!controller.signal.aborted) setPrintingsLoading(false);
       });
     return () => controller.abort();
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- game changes together with provider.
   }, [selected, provider]);
 
   const setOptions = useMemo(() => {
@@ -175,6 +152,24 @@ export default function AddCardScreen() {
   }, [printings]);
   const printingsInSet = useMemo(() => printings.filter((p) => setKeyOf(p) === selectedSetKey), [printings, selectedSetKey]);
   const printing = printingsInSet.find((p) => p.externalId === selectedPrintingId) ?? printingsInSet[0];
+
+  /** The user's language choice also picks the catalog printing in that language, when there is one. */
+  const chooseLanguage = (id: string) => {
+    setLanguage(id);
+    const number = printing?.collectorNumberLabel ?? printing?.collectorNumber;
+    const match = printingsInSet.find((p) => p.language === id && sameNumber(p.collectorNumberLabel ?? p.collectorNumber, number))
+      ?? printingsInSet.find((p) => p.language === id);
+    if (match) setSelectedPrintingId(match.externalId);
+  };
+
+  /** A new set keeps the chosen language when the set has a printing in it. */
+  const chooseSet = (key: string) => {
+    const inSet = printings.filter((p) => setKeyOf(p) === key);
+    const match = inSet.find((p) => p.language === language) ?? inSet[0];
+    setSelectedSetKey(key);
+    setSelectedPrintingId(match?.externalId ?? '');
+    setOpenMenu(null);
+  };
 
   const hasQuery = query.trim().length >= 2;
   const visibleResults = hasQuery ? results : [];
@@ -190,7 +185,6 @@ export default function AddCardScreen() {
   const switchGame = (id: GameId) => {
     setGame(id);
     setSearching(false);
-    setScanNote('');
     setQuery('');
     setResults([]);
     setSelected(null);
@@ -201,7 +195,6 @@ export default function AddCardScreen() {
   const chooseCard = (card: CatalogCard) => {
     resetPrintings(true);
     setSelected(card);
-    setScanNote('');
     setName(card.nameIt ?? card.name);
     setQuery('');
     setResults([]);
@@ -229,37 +222,21 @@ export default function AddCardScreen() {
       let chosen: CatalogPrinting | undefined = selected ? printing ?? selected : undefined;
       if (chosen && provider.resolve) chosen = await provider.resolve(chosen).catch(() => chosen);
 
-      let imageUri: string | null = existing?.imageUri ?? null;
-      if (chosen?.imageUrl) {
-        imageUri = await saveImageLocally(chosen.imageUrl, 'catalog').catch((error) => {
-          console.warn('Unable to cache catalog image locally', error);
-          return chosen?.imageUrl ?? null;
-        });
-      }
+      const fields: Partial<NewCard> = chosen
+        ? catalogFields(game, provider, chosen)
+        : { name: name.trim(), setName: manualSet.trim() || null, collectorNumber: collectorNumber.trim() || null };
+      const copy = { quantity, condition, foil: game !== 'yugioh' && foil, language: language ?? fields.language ?? null };
 
-      const catalogFields: Partial<NewCard> = chosen
-        ? {
-            name: chosen.nameIt ?? chosen.name,
-            nameEn: chosen.nameEn ?? null,
-            nameIt: chosen.nameIt ?? null,
-            externalId: storedExternalId(game, chosen.externalId),
-            source: provider.source,
-            language: chosen.language ?? null,
-            setName: chosen.setName ?? null,
-            collectorNumber: chosen.collectorNumberLabel ?? chosen.collectorNumber ?? null,
-            rarity: chosen.rarity ?? null,
-            colors: game === 'magic' ? chosen.colors ?? null : null,
-            typeLine: chosen.typeLine ?? null,
-          }
-        : {
-            name: name.trim(),
-            setName: manualSet.trim() || null,
-            collectorNumber: collectorNumber.trim() || null,
-          };
+      // Download the image only for a new printing (or an image that was never saved on the device).
+      const samePrinting = Boolean(existing && chosen
+        && existing.externalId === fields.externalId
+        && existing.collectorNumber === fields.collectorNumber
+        && existing.setName === fields.setName);
+      let imageUri: string | null = existing?.imageUri ?? null;
+      if (chosen && (!samePrinting || !imageUri || /^https?:/i.test(imageUri))) imageUri = (await catalogImage(chosen)) ?? imageUri;
 
       if (existing) {
-        // Keep catalog data (rarity, colours, type, names…) unless a new catalog card was picked.
-        await updateCard(db, { ...existing, ...catalogFields, game, quantity, condition, foil: game !== 'yugioh' && foil, imageUri });
+        await updateCard(db, { ...existing, ...fields, ...copy, game, imageUri });
       } else {
         await addCard(db, {
           game,
@@ -268,7 +245,6 @@ export default function AddCardScreen() {
           nameIt: null,
           externalId: null,
           source: null,
-          language: null,
           setName: null,
           collectorNumber: null,
           rarity: null,
@@ -276,10 +252,8 @@ export default function AddCardScreen() {
           typeLine: null,
           purchasePrice: null,
           marketValue: null,
-          ...catalogFields,
-          quantity,
-          condition,
-          foil: game !== 'yugioh' && foil,
+          ...fields,
+          ...copy,
           imageUri,
         });
       }
@@ -300,11 +274,13 @@ export default function AddCardScreen() {
           <ScreenHeader eyebrow={isEditing ? 'MODIFICA' : 'NUOVA CARTA'} title={isEditing ? 'Modifica carta' : 'Aggiungi carta'} />
         </View>
         <ScrollView contentContainerStyle={styles.content} keyboardShouldPersistTaps="handled" showsVerticalScrollIndicator={false}>
-          <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.gameRow}>
-            {GAMES.map((item) => (
-              <Chip key={item.id} label={`${item.symbol}  ${item.label}`} active={game === item.id} color={item.color} onPress={() => switchGame(item.id)} />
-            ))}
-          </ScrollView>
+          {!isEditing && (
+            <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.gameRow}>
+              {GAMES.map((item) => (
+                <Chip key={item.id} label={`${item.symbol}  ${item.label}`} active={game === item.id} color={item.color} onPress={() => switchGame(item.id)} />
+              ))}
+            </ScrollView>
+          )}
 
           {/* Catalog search */}
           {!selected && (
@@ -324,16 +300,15 @@ export default function AddCardScreen() {
                     accessibilityLabel={`Cerca carte ${currentGame.label}`}
                   />
                   {searching && hasQuery ? <ActivityIndicator color={currentGame.color} size="small" /> : null}
-                  {query && !(searching && hasQuery) ? <Pressable onPress={() => { setQuery(''); setScanNote(''); }} hitSlop={8}><Text style={styles.clear}>×</Text></Pressable> : null}
+                  {query && !(searching && hasQuery) ? <Pressable onPress={() => setQuery('')} hitSlop={8}><Text style={styles.clear}>×</Text></Pressable> : null}
                 </View>
                 <IconButton
                   label="◎"
                   tint={currentGame.color}
                   accessibilityLabel={`Scansiona una carta ${currentGame.label}`}
-                  onPress={() => router.push({ pathname: '/camera', params: { game, returnTo: 'add-card' } })}
+                  onPress={() => router.push({ pathname: '/camera', params: { game } })}
                 />
               </View>
-              {scanNote ? <Text style={[styles.hint, { color: currentGame.color }]}>{scanNote}</Text> : null}
               <Text style={styles.hint}>{(hasQuery && searchError) || provider.searchHint}</Text>
               {hasQuery && !searching && !searchError && results.length === 0 && (
                 <Text style={styles.hint}>Nessun risultato: puoi inserire la carta a mano qui sotto.</Text>
@@ -364,7 +339,6 @@ export default function AddCardScreen() {
           {/* Chosen card */}
           {selected && (
             <View style={[styles.selectedPanel, { borderColor: currentGame.border }]}>
-              {scanNote ? <Text style={[styles.hint, styles.scanNote, { color: currentGame.color }]}>{scanNote}</Text> : null}
               <View style={styles.selectedTop}>
                 <CardArt uri={printing?.imageUrl ?? selected.imageUrl} game={currentGame} width={112} />
                 <View style={styles.selectedCopy}>
@@ -374,9 +348,11 @@ export default function AddCardScreen() {
                     <Text style={styles.selectedAlt}>{printing?.nameEn ?? selected.nameEn}</Text>
                   ) : null}
                   {printing?.rarity ? <Text style={styles.selectedMeta}>{printing.rarity}</Text> : null}
-                  <Pressable onPress={clearSelection} style={({ pressed }) => [styles.changeButton, pressed && styles.pressed]}>
-                    <Text style={styles.changeButtonText}>Cambia carta</Text>
-                  </Pressable>
+                  {!existing?.source && (
+                    <Pressable onPress={clearSelection} style={({ pressed }) => [styles.changeButton, pressed && styles.pressed]}>
+                      <Text style={styles.changeButtonText}>Cambia carta</Text>
+                    </Pressable>
+                  )}
                 </View>
               </View>
 
@@ -395,11 +371,7 @@ export default function AddCardScreen() {
                       label: option.setName ?? 'Set sconosciuto',
                       meta: option.setReleasedAt?.slice(0, 4),
                       active: key === selectedSetKey,
-                      onPress: () => {
-                        setSelectedSetKey(key);
-                        setSelectedPrintingId(option.externalId);
-                        setOpenMenu(null);
-                      },
+                      onPress: () => chooseSet(key),
                     }))}
                   />
                   {printingsInSet.length > 1 ? (
@@ -415,13 +387,14 @@ export default function AddCardScreen() {
                           active: option.externalId === printing?.externalId,
                           onPress: () => {
                             setSelectedPrintingId(option.externalId);
+                            if (option.language) setLanguage(option.language);
                             setOpenMenu(null);
                           },
                         }))}
                       />
                     </>
                   ) : (
-                    <Text style={styles.hint}>Numero: {numberLabel(printing)}{printing?.language ? ` · ${printing.language.toUpperCase()}` : ''}</Text>
+                    <Text style={styles.hint}>Numero: {numberLabel(printing)}</Text>
                   )}
                 </>
               )}
@@ -468,6 +441,16 @@ export default function AddCardScreen() {
               ))}
             </View>
             <Text style={styles.hint}>{condition}</Text>
+            <Text style={[styles.fieldLabel, styles.fieldSpacing]}>Lingua</Text>
+            <View style={styles.conditions}>
+              {languagesFor(game).map((item) => (
+                <Chip key={item.id} label={item.id.toUpperCase()} active={language === item.id} color={currentGame.color} onPress={() => chooseLanguage(item.id)} />
+              ))}
+            </View>
+            <Text style={styles.hint}>
+              {language ? languagesFor(game).find((item) => item.id === language)?.label ?? language.toUpperCase() : 'Scegli la lingua della tua copia'}
+              {language && printing?.language && printing.language !== language ? ' · nel catalogo c’è solo un’altra lingua: immagine e dati restano quelli' : ''}
+            </Text>
             {game !== 'yugioh' ? (
               <>
                 <Text style={[styles.fieldLabel, styles.fieldSpacing]}>Finitura</Text>
@@ -478,6 +461,18 @@ export default function AddCardScreen() {
               </>
             ) : null}
           </View>
+
+          {isEditing && market && (
+            <Pressable onPress={() => void Linking.openURL(market.url)} style={({ pressed }) => [styles.marketLink, pressed && styles.pressed]} accessibilityRole="link">
+              <View style={styles.flex}>
+                <Text style={styles.marketTitle}>Cardmarket</Text>
+                <Text style={styles.marketMeta}>
+                  {market.price !== null ? `Trend € ${market.price.toFixed(2)}${market.note ? ` · ${market.note}` : ''}` : 'Prezzo non disponibile: apri la ricerca'}
+                </Text>
+              </View>
+              <Text style={[styles.resultArrow, { color: currentGame.color }]}>↗</Text>
+            </Pressable>
+          )}
 
         </ScrollView>
 
@@ -491,34 +486,6 @@ export default function AddCardScreen() {
   );
 }
 
-function Dropdown({ value, meta, open, onToggle, options }: {
-  value: string;
-  meta?: string;
-  open: boolean;
-  onToggle: () => void;
-  options: { key: string; label: string; meta?: string; active: boolean; onPress: () => void }[];
-}) {
-  return (
-    <View>
-      <Pressable style={styles.dropdown} onPress={onToggle} accessibilityRole="button">
-        <Text style={styles.dropdownValue} numberOfLines={1}>{value}</Text>
-        {meta ? <Text style={styles.dropdownMeta}>{meta}</Text> : null}
-        <Text style={styles.dropdownArrow}>{open ? '▴' : '▾'}</Text>
-      </Pressable>
-      {open && (
-        <ScrollView style={styles.dropdownList} nestedScrollEnabled keyboardShouldPersistTaps="handled">
-          {options.map((option) => (
-            <Pressable key={option.key} onPress={option.onPress} style={({ pressed }) => [styles.dropdownOption, pressed && styles.pressed]}>
-              <Text style={[styles.dropdownOptionText, option.active && styles.dropdownOptionActive]} numberOfLines={2}>{option.label}</Text>
-              {option.meta ? <Text style={styles.dropdownMeta}>{option.meta}</Text> : null}
-            </Pressable>
-          ))}
-        </ScrollView>
-      )}
-    </View>
-  );
-}
-
 const styles = StyleSheet.create({
   flex: { flex: 1 },
   safeArea: { flex: 1, backgroundColor: colors.background },
@@ -528,7 +495,6 @@ const styles = StyleSheet.create({
   gameRow: { gap: 8, paddingBottom: 18 },
   searchBlock: { marginBottom: 22 },
   searchRow: { flexDirection: 'row', alignItems: 'center', gap: 10 },
-  scanNote: { marginTop: 0, marginBottom: 10 },
   searchBox: { flex: 1, minHeight: 54, flexDirection: 'row', alignItems: 'center', gap: 10, backgroundColor: colors.surface, borderRadius: radius.md, borderWidth: 1.5, paddingHorizontal: 14 },
   searchIcon: { color: colors.textSecondary, fontSize: 22, marginTop: -3 },
   searchInput: { flex: 1, color: colors.text, fontSize: 16, paddingVertical: 12 },
@@ -553,14 +519,6 @@ const styles = StyleSheet.create({
   loadingRow: { flexDirection: 'row', alignItems: 'center', gap: 10, marginTop: 16 },
   fieldLabel: { ...type.label, marginBottom: 7 },
   fieldSpacing: { marginTop: 14 },
-  dropdown: { minHeight: 48, flexDirection: 'row', alignItems: 'center', gap: 8, backgroundColor: colors.background, borderRadius: radius.sm, borderWidth: 1, borderColor: colors.border, paddingHorizontal: 12 },
-  dropdownValue: { flex: 1, color: colors.text, fontSize: 14, fontWeight: '700' },
-  dropdownMeta: { color: colors.muted, fontSize: 12 },
-  dropdownArrow: { color: colors.textSecondary, fontSize: 14 },
-  dropdownList: { marginTop: 6, maxHeight: 230, backgroundColor: colors.background, borderRadius: radius.sm, borderWidth: 1, borderColor: colors.border },
-  dropdownOption: { minHeight: 44, flexDirection: 'row', alignItems: 'center', gap: 8, paddingHorizontal: 12, paddingVertical: 8, borderBottomWidth: 1, borderBottomColor: colors.border },
-  dropdownOptionText: { flex: 1, color: colors.textSecondary, fontSize: 14 },
-  dropdownOptionActive: { color: colors.text, fontWeight: '800' },
   formBlock: { marginBottom: 22 },
   input: { minHeight: 50, borderRadius: radius.sm, borderWidth: 1, borderColor: colors.border, backgroundColor: colors.surface, paddingHorizontal: 14, color: colors.text, fontSize: 15, marginBottom: 12 },
   twoColumns: { flexDirection: 'row', gap: 10 },
@@ -572,6 +530,9 @@ const styles = StyleSheet.create({
   stepperText: { color: colors.text, fontSize: 22, fontWeight: '600' },
   stepperValue: { color: colors.text, fontSize: 17, fontWeight: '800', minWidth: 36, textAlign: 'center' },
   conditions: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
+  marketLink: { flexDirection: 'row', alignItems: 'center', gap: 12, padding: 14, marginBottom: 22, borderRadius: radius.md, borderWidth: 1, borderColor: colors.border, backgroundColor: colors.surface },
+  marketTitle: { color: colors.text, fontSize: 15, fontWeight: '800' },
+  marketMeta: { ...type.caption, marginTop: 3 },
   footer: { paddingHorizontal: 20, paddingTop: 12, paddingBottom: 8, borderTopWidth: 1, borderTopColor: colors.border, backgroundColor: colors.background },
   saveButton: { minHeight: 54, borderRadius: radius.md, alignItems: 'center', justifyContent: 'center' },
   saveButtonText: { color: colors.accentInk, fontSize: 16, fontWeight: '900' },

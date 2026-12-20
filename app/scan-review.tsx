@@ -1,0 +1,301 @@
+import { useEffect, useMemo, useState } from 'react';
+import { router, useLocalSearchParams } from 'expo-router';
+import { useSQLiteContext } from 'expo-sqlite';
+import { SafeAreaView } from 'react-native-safe-area-context';
+import { ActivityIndicator, Alert, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { addCard, CONDITIONS, getGame, languagesFor, type GameId } from '../src/db/cards';
+import { useCatalogProviders } from '../src/catalog';
+import { catalogFields, catalogImage, sameNumber } from '../src/catalog/save';
+import type { CatalogPrinting } from '../src/catalog/types';
+import { CardArt, Chip, ScreenHeader, SectionLabel } from '../src/components/ui';
+import { Dropdown } from '../src/components/Dropdown';
+import { clearScannedCards, peekScannedCards, setScannedCards, type ScannedCard } from '../src/scanner/session';
+import { colors, radius, type } from '../src/theme';
+
+/** One scanned card as the user is about to save it. */
+type ReviewItem = {
+  key: string;
+  printing: CatalogPrinting;
+  via: 'code' | 'name';
+  printings: CatalogPrinting[] | null;
+  quantity: number;
+  condition: string;
+  language: string | null;
+  foil: boolean;
+};
+
+const setKeyOf = (printing: CatalogPrinting) => printing.setId ?? printing.setCode ?? printing.setName ?? printing.externalId;
+const numberOf = (printing: CatalogPrinting) => printing.collectorNumberLabel ?? printing.collectorNumber ?? '';
+
+function toReviewItem(item: ScannedCard): ReviewItem {
+  return {
+    key: item.key,
+    printing: item.card,
+    via: item.via,
+    printings: null,
+    quantity: item.quantity,
+    condition: item.condition ?? 'Near Mint',
+    language: item.language !== undefined ? item.language : item.card.language ?? null,
+    foil: item.foil ?? false,
+  };
+}
+
+export default function ScanReviewScreen() {
+  const db = useSQLiteContext();
+  const providers = useCatalogProviders();
+  const params = useLocalSearchParams<{ game?: string }>();
+  const [scanned] = useState(() => peekScannedCards());
+  const game: GameId = scanned?.game ?? getGame(params.game).id;
+  const [items, setItems] = useState<ReviewItem[]>(() => (scanned?.cards ?? []).map(toReviewItem));
+  useEffect(() => clearScannedCards(), []);
+  const [expanded, setExpanded] = useState<string | null>(null);
+  const [openMenu, setOpenMenu] = useState<'set' | 'printing' | null>(null);
+  const [saving, setSaving] = useState(false);
+
+  const currentGame = getGame(game);
+  const provider = providers[game];
+
+  const update = (key: string, change: (item: ReviewItem) => Partial<ReviewItem>) =>
+    setItems((current) => current.map((item) => (item.key === key ? { ...item, ...change(item) } : item)));
+
+  // Sets and versions load when a card is opened for correction.
+  const open = items.find((item) => item.key === expanded);
+  useEffect(() => {
+    if (!open || open.printings) return;
+    const controller = new AbortController();
+    provider.getPrintings(open.printing, controller.signal)
+      .then((found) => update(open.key, () => ({ printings: found.length ? found : [open.printing] })))
+      .catch(() => update(open.key, () => ({ printings: [open.printing] })));
+    return () => controller.abort();
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- reload only when another card is opened.
+  }, [expanded, open?.printings, provider]);
+
+  const setOptions = useMemo(() => {
+    const options = new Map<string, CatalogPrinting>();
+    for (const printing of open?.printings ?? []) if (!options.has(setKeyOf(printing))) options.set(setKeyOf(printing), printing);
+    return [...options.entries()];
+  }, [open?.printings]);
+
+  const applyConditionToAll = (condition: string) => setItems((current) => current.map((item) => ({ ...item, condition })));
+
+  const totalCopies = items.reduce((sum, item) => sum + item.quantity, 0);
+
+  /** Back to the scanner with this list, corrections included. */
+  const scanMore = () => {
+    setScannedCards(game, items.map((item) => ({
+      key: item.key, card: item.printing, via: item.via, quantity: item.quantity,
+      condition: item.condition, language: item.language, foil: item.foil,
+    })));
+    router.replace({ pathname: '/camera', params: { game } });
+  };
+
+  const save = async () => {
+    if (!items.length) return;
+    setSaving(true);
+    let saved = 0;
+    try {
+      for (const item of items) {
+        let chosen = item.printing;
+        if (provider.resolve) chosen = await provider.resolve(chosen).catch(() => chosen);
+        const fields = catalogFields(game, provider, chosen);
+        await addCard(db, {
+          ...fields,
+          language: item.language ?? fields.language,
+          quantity: item.quantity,
+          condition: item.condition,
+          foil: game !== 'yugioh' && item.foil,
+          purchasePrice: null,
+          marketValue: null,
+          imageUri: await catalogImage(chosen),
+        });
+        saved += 1;
+      }
+      router.replace({ pathname: '/binder', params: { game } });
+    } catch (error) {
+      console.error('Unable to save scanned cards', error);
+      Alert.alert('Salvataggio non completo', `${saved} di ${items.length} carte sono state salvate. Riprova per le altre.`);
+      setItems((current) => current.slice(saved));
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  return (
+    <SafeAreaView style={styles.safeArea} edges={['top', 'bottom']}>
+      <View style={styles.headerWrap}>
+        <ScreenHeader eyebrow={`SCANSIONE · ${currentGame.label.toUpperCase()}`} title="Controlla le carte" />
+      </View>
+      <ScrollView contentContainerStyle={styles.content} keyboardShouldPersistTaps="handled">
+        {items.length === 0 ? (
+          <View style={styles.empty}>
+            <Text style={type.heading}>Nessuna carta da inserire</Text>
+            <Text style={[type.body, styles.center]}>Torna allo scanner e inquadra le carte una alla volta.</Text>
+            <Chip label="Apri lo scanner" active onPress={() => router.replace({ pathname: '/camera', params: { game } })} color={currentGame.color} />
+          </View>
+        ) : (
+          <>
+            <Text style={styles.intro}>Tocca una carta per correggere set, versione, lingua o condizione. Toglila con × se è sbagliata.</Text>
+            <SectionLabel>CONDIZIONE PER TUTTE</SectionLabel>
+            <View style={styles.chips}>
+              {CONDITIONS.map((condition) => (
+                <Chip key={condition.id} label={condition.short} active={items.every((item) => item.condition === condition.id)} color={currentGame.color} onPress={() => applyConditionToAll(condition.id)} />
+              ))}
+            </View>
+
+            {items.map((item) => {
+              const isOpen = item.key === expanded;
+              const inSet = (item.printings ?? []).filter((p) => setKeyOf(p) === setKeyOf(item.printing));
+              return (
+                <View key={item.key} style={[styles.item, isOpen && { borderColor: currentGame.border }]}>
+                  <Pressable onPress={() => { setExpanded(isOpen ? null : item.key); setOpenMenu(null); }} style={styles.itemTop} accessibilityRole="button">
+                    <CardArt uri={item.printing.thumbnailUrl ?? item.printing.imageUrl} game={currentGame} width={52} />
+                    <View style={styles.itemCopy}>
+                      <Text style={styles.itemName} numberOfLines={1}>{item.printing.nameIt ?? item.printing.name}</Text>
+                      <Text style={styles.itemMeta} numberOfLines={1}>
+                        {[item.printing.setName, numberOf(item.printing), item.language?.toUpperCase()].filter(Boolean).join(' · ')}
+                      </Text>
+                      <Text style={styles.itemMeta} numberOfLines={1}>
+                        {[CONDITIONS.find((c) => c.id === item.condition)?.short, item.foil ? 'Foil' : null, item.via === 'name' ? 'letta dal nome: controlla il set' : null].filter(Boolean).join(' · ')}
+                      </Text>
+                    </View>
+                    <View style={styles.stepper}>
+                      <Pressable onPress={() => update(item.key, (i) => ({ quantity: Math.max(1, i.quantity - 1) }))} style={styles.stepperButton} accessibilityLabel="Togli una copia"><Text style={styles.stepperText}>−</Text></Pressable>
+                      <Text style={styles.stepperValue}>{item.quantity}</Text>
+                      <Pressable onPress={() => update(item.key, (i) => ({ quantity: Math.min(999, i.quantity + 1) }))} style={styles.stepperButton} accessibilityLabel="Aggiungi una copia"><Text style={styles.stepperText}>+</Text></Pressable>
+                    </View>
+                    <Pressable onPress={() => setItems((current) => current.filter((i) => i.key !== item.key))} hitSlop={8} accessibilityLabel="Togli dalla lista">
+                      <Text style={styles.remove}>×</Text>
+                    </Pressable>
+                  </Pressable>
+
+                  {isOpen && (
+                    <View style={styles.editor}>
+                      {!item.printings ? (
+                        <View style={styles.loadingRow}><ActivityIndicator color={currentGame.color} /><Text style={type.caption}>Carico set e versioni…</Text></View>
+                      ) : (
+                        <>
+                          <Text style={styles.fieldLabel}>Set</Text>
+                          <Dropdown
+                            value={item.printing.setName ?? 'Set sconosciuto'}
+                            meta={item.printing.setReleasedAt?.slice(0, 4)}
+                            open={openMenu === 'set'}
+                            onToggle={() => setOpenMenu(openMenu === 'set' ? null : 'set')}
+                            options={setOptions.map(([key, option]) => ({
+                              key,
+                              label: option.setName ?? 'Set sconosciuto',
+                              meta: option.setReleasedAt?.slice(0, 4),
+                              active: key === setKeyOf(item.printing),
+                              onPress: () => {
+                                const candidates = (item.printings ?? []).filter((p) => setKeyOf(p) === key);
+                                const next = candidates.find((p) => p.language === item.language) ?? candidates[0] ?? option;
+                                update(item.key, () => ({ printing: next }));
+                                setOpenMenu(null);
+                              },
+                            }))}
+                          />
+                          {inSet.length > 1 && (
+                            <>
+                              <Text style={[styles.fieldLabel, styles.spacing]}>Versione</Text>
+                              <Dropdown
+                                value={[numberOf(item.printing), item.printing.finishLabel].filter(Boolean).join(' · ')}
+                                open={openMenu === 'printing'}
+                                onToggle={() => setOpenMenu(openMenu === 'printing' ? null : 'printing')}
+                                options={inSet.map((option) => ({
+                                  key: option.externalId,
+                                  label: [numberOf(option), option.finishLabel].filter(Boolean).join(' · '),
+                                  active: option.externalId === item.printing.externalId,
+                                  onPress: () => {
+                                    update(item.key, () => ({ printing: option, language: option.language ?? item.language }));
+                                    setOpenMenu(null);
+                                  },
+                                }))}
+                              />
+                            </>
+                          )}
+                        </>
+                      )}
+                      <Text style={[styles.fieldLabel, styles.spacing]}>Lingua</Text>
+                      <View style={styles.chips}>
+                        {languagesFor(game).map((language) => (
+                          <Chip
+                            key={language.id}
+                            label={language.id.toUpperCase()}
+                            active={item.language === language.id}
+                            color={currentGame.color}
+                            onPress={() => update(item.key, (i) => {
+                              const match = (i.printings ?? []).find((p) => setKeyOf(p) === setKeyOf(i.printing) && p.language === language.id && sameNumber(numberOf(p), numberOf(i.printing)));
+                              return { language: language.id, printing: match ?? i.printing };
+                            })}
+                          />
+                        ))}
+                      </View>
+                      <Text style={[styles.fieldLabel, styles.spacing]}>Condizione</Text>
+                      <View style={styles.chips}>
+                        {CONDITIONS.map((condition) => (
+                          <Chip key={condition.id} label={condition.short} active={item.condition === condition.id} color={currentGame.color} onPress={() => update(item.key, () => ({ condition: condition.id }))} />
+                        ))}
+                      </View>
+                      {game !== 'yugioh' && (
+                        <>
+                          <Text style={[styles.fieldLabel, styles.spacing]}>Finitura</Text>
+                          <View style={styles.chips}>
+                            <Chip label="Normale" active={!item.foil} color={currentGame.color} onPress={() => update(item.key, () => ({ foil: false }))} />
+                            <Chip label={game === 'pokemon' ? 'Holo / Reverse' : 'Foil'} active={item.foil} color={currentGame.color} onPress={() => update(item.key, () => ({ foil: true }))} />
+                          </View>
+                        </>
+                      )}
+                    </View>
+                  )}
+                </View>
+              );
+            })}
+
+            <Pressable onPress={scanMore} style={({ pressed }) => [styles.moreButton, pressed && styles.pressed]}>
+              <Text style={styles.moreText}>◎ Scansiona altre carte</Text>
+            </Pressable>
+          </>
+        )}
+      </ScrollView>
+
+      {items.length > 0 && (
+        <View style={styles.footer}>
+          <Pressable onPress={save} disabled={saving} style={({ pressed }) => [styles.saveButton, { backgroundColor: currentGame.color }, (saving || pressed) && styles.pressed]}>
+            {saving ? <ActivityIndicator color={colors.accentInk} /> : (
+              <Text style={styles.saveText}>Inserisci {items.length} {items.length === 1 ? 'carta' : 'carte'}{totalCopies !== items.length ? ` (${totalCopies} copie)` : ''}</Text>
+            )}
+          </Pressable>
+        </View>
+      )}
+    </SafeAreaView>
+  );
+}
+
+const styles = StyleSheet.create({
+  safeArea: { flex: 1, backgroundColor: colors.background },
+  headerWrap: { paddingHorizontal: 20 },
+  content: { paddingHorizontal: 20, paddingBottom: 28, gap: 10 },
+  pressed: { opacity: 0.7 },
+  center: { textAlign: 'center' },
+  intro: { ...type.body, marginBottom: 6 },
+  chips: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
+  empty: { alignItems: 'center', gap: 12, paddingTop: 40 },
+  item: { backgroundColor: colors.surface, borderRadius: radius.md, borderWidth: 1, borderColor: colors.border, padding: 10 },
+  itemTop: { flexDirection: 'row', alignItems: 'center', gap: 10 },
+  itemCopy: { flex: 1, minWidth: 0, gap: 2 },
+  itemName: { color: colors.text, fontSize: 15, fontWeight: '800' },
+  itemMeta: { color: colors.muted, fontSize: 12 },
+  stepper: { flexDirection: 'row', alignItems: 'center', borderRadius: radius.sm, borderWidth: 1, borderColor: colors.border },
+  stepperButton: { width: 32, height: 36, alignItems: 'center', justifyContent: 'center' },
+  stepperText: { color: colors.text, fontSize: 18, fontWeight: '700' },
+  stepperValue: { color: colors.text, fontSize: 14, fontWeight: '900', minWidth: 20, textAlign: 'center' },
+  remove: { color: colors.textSecondary, fontSize: 24, paddingHorizontal: 4 },
+  editor: { marginTop: 12, paddingTop: 12, borderTopWidth: 1, borderTopColor: colors.border },
+  loadingRow: { flexDirection: 'row', alignItems: 'center', gap: 10 },
+  fieldLabel: { ...type.label, marginBottom: 7 },
+  spacing: { marginTop: 14 },
+  moreButton: { minHeight: 48, borderRadius: radius.md, borderWidth: 1, borderColor: colors.borderStrong, alignItems: 'center', justifyContent: 'center', marginTop: 8 },
+  moreText: { color: colors.text, fontSize: 15, fontWeight: '800' },
+  footer: { paddingHorizontal: 20, paddingTop: 12, paddingBottom: 8, borderTopWidth: 1, borderTopColor: colors.border, backgroundColor: colors.background },
+  saveButton: { minHeight: 54, borderRadius: radius.md, alignItems: 'center', justifyContent: 'center' },
+  saveText: { color: colors.accentInk, fontSize: 16, fontWeight: '900' },
+});

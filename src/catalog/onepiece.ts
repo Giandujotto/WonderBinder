@@ -18,6 +18,7 @@ type OptcgApiCard = {
   sub_types?: string;
   card_image_id?: string;
   card_image?: string;
+  market_price?: number | null;
 };
 
 type CacheEntry<T> = { expiresAt: number; data: T };
@@ -116,7 +117,7 @@ function mapCard(card: OptcgApiCard): CatalogCard {
     imageUrl: card.card_image,
     thumbnailUrl: card.card_image,
     rarity: card.rarity,
-    colors: card.card_color ? card.card_color.split(/\s+/) : undefined,
+    colors: card.card_color ? card.card_color.split(/[\s/]+/).filter(Boolean) : undefined,
     typeLine: [card.card_type, card.sub_types].filter(Boolean).join(' · ') || undefined,
     printsSearchUrl: collectorNumber ? `${API_ROOT}/sets/card/${encodeURIComponent(collectorNumber)}/` : undefined,
   };
@@ -155,8 +156,11 @@ export const onepieceProvider: CardCatalogProvider = {
     return matches;
   },
   async getPrintings(card: CatalogCard, signal?: AbortSignal): Promise<CatalogPrinting[]> {
-    if (!card.printsSearchUrl) return [card];
-    const cacheKey = card.printsSearchUrl;
+    // A card reopened from the binder has no prints URL: rebuild it from the card code.
+    const printsUrl = card.printsSearchUrl
+      ?? (card.collectorNumber ? `${API_ROOT}/sets/card/${encodeURIComponent(card.collectorNumber)}/` : undefined);
+    if (!printsUrl) return [card];
+    const cacheKey = printsUrl;
     const cached = printingCache.get(cacheKey) ?? await readPersistentCache<CatalogPrinting[]>(`optcgapi:printings:${encodeURIComponent(cacheKey)}`);
     if (cached && Array.isArray(cached.data)) {
       printingCache.set(cacheKey, cached);
@@ -164,7 +168,7 @@ export const onepieceProvider: CardCatalogProvider = {
     }
 
     await waitForRequestSlot();
-    const printings = await requestJson<OptcgApiCard[]>(card.printsSearchUrl);
+    const printings = await requestJson<OptcgApiCard[]>(printsUrl);
     if (signal?.aborted) return [];
     const cards = printings.map(mapCard);
     const resolved = cards.length ? cards : [card];

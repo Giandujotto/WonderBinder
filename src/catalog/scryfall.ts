@@ -1,4 +1,4 @@
-import { Platform } from 'react-native';
+import { REQUEST_HEADERS } from '../net';
 import { cached, normalizeText, rankByName } from './cache';
 import type { CardCatalogProvider, CatalogCard, CatalogPrinting } from './types';
 
@@ -24,7 +24,11 @@ type ScryfallCard = {
   finishes?: string[];
   frame_effects?: string[];
   promo_types?: string[];
+  prices?: { eur?: string | null; eur_foil?: string | null };
+  purchase_uris?: { cardmarket?: string };
 };
+
+export type { ScryfallCard };
 
 type SearchPage = { data?: ScryfallCard[]; has_more?: boolean; next_page?: string };
 
@@ -46,12 +50,29 @@ async function requestJson(url: string, signal?: AbortSignal): Promise<SearchPag
   const wait = Math.max(0, 100 - (Date.now() - lastRequestAt));
   if (wait) await new Promise((resolve) => setTimeout(resolve, wait));
   lastRequestAt = Date.now();
-  const headers: Record<string, string> = { Accept: 'application/json' };
-  if (Platform.OS !== 'web') headers['User-Agent'] = 'WonderBinder/1.0 (card collection app)';
+  const headers: Record<string, string> = { Accept: 'application/json', ...REQUEST_HEADERS };
   const response = await fetch(url, { headers, signal });
   if (response.status === 404) return null; // Scryfall answers 404 when a search has no results.
   if (!response.ok) throw new Error(`Scryfall non disponibile (${response.status}).`);
   return response.json() as Promise<SearchPage>;
+}
+
+/** Up to 75 cards per request, by id or by set code and collector number. */
+export async function scryfallCollection(identifiers: ({ id: string } | { set: string; collector_number: string })[]): Promise<ScryfallCard[]> {
+  const found: ScryfallCard[] = [];
+  for (let start = 0; start < identifiers.length; start += 75) {
+    const wait = Math.max(0, 100 - (Date.now() - lastRequestAt));
+    if (wait) await new Promise((resolve) => setTimeout(resolve, wait));
+    lastRequestAt = Date.now();
+    const response = await fetch(`${API_ROOT}/cards/collection`, {
+      method: 'POST',
+      headers: { Accept: 'application/json', 'Content-Type': 'application/json', ...REQUEST_HEADERS },
+      body: JSON.stringify({ identifiers: identifiers.slice(start, start + 75) }),
+    });
+    if (!response.ok) throw new Error(`Scryfall non disponibile (${response.status}).`);
+    found.push(...(((await response.json()) as { data?: ScryfallCard[] }).data ?? []));
+  }
+  return found;
 }
 
 function searchUrl(query: string, unique: 'cards' | 'prints') {
@@ -132,9 +153,11 @@ export const scryfallProvider: CardCatalogProvider = {
       return rankByName([...byOracle.values()], trimmed).slice(0, 20);
     });
   },
-  getPrintings(card, signal) {
-    const oracleId = card.printsSearchUrl;
-    if (!oracleId) return Promise.resolve([card]);
+  async getPrintings(card, signal) {
+    // A card reopened from the binder only has its Scryfall id: look up the oracle id first.
+    const oracleId = card.printsSearchUrl
+      ?? ((await requestJson(`${API_ROOT}/cards/${encodeURIComponent(card.externalId)}`, signal).catch(() => null)) as ScryfallCard | null)?.oracle_id;
+    if (!oracleId) return [card];
     return cached(`scryfall:prints:v2:${oracleId}`, async () => {
       const printings: CatalogPrinting[] = [];
       let url: string | undefined = searchUrl(`oracleid:${oracleId} (lang:it or lang:en)`, 'prints');

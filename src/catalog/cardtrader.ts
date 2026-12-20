@@ -77,12 +77,25 @@ function gameMatches(gameId: string, gameName: unknown): boolean {
   return (aliases[gameId] ?? []).some((alias) => normalizedName.includes(alias));
 }
 
-function blueprintMatches(blueprint: ApiRecord, card: BinderCard): boolean {
-  // Magic: CardTrader blueprints carry the Scryfall id, which is the exact printing.
-  if (card.source === 'scryfall' && card.externalId && blueprint.scryfall_id) return blueprint.scryfall_id === card.externalId;
-  // CardTrader names cards in English; the binder shows the Italian name when there is one.
+/** CardTrader names cards in English; the binder shows the Italian name when there is one. */
+function nameMatches(blueprint: ApiRecord, card: BinderCard): boolean {
   const name = normalize(blueprint.name);
   return [card.nameEn, card.name].some((candidate) => candidate && normalize(candidate) === name);
+}
+
+/**
+ * Comparable collector number: "MAMS-IT040" and "MAMS-EN040" are the same card in two languages,
+ * "025/165" is "25".
+ */
+function numberKey(value: unknown): string {
+  const text = String(value ?? '').split('/')[0].replace(/-([A-Za-z]{1,2})(?=\d)/, '-');
+  return normalize(text).replace(/^0+/, '');
+}
+
+/** A property whose name ends with the given suffix (e.g. "collector_number", "yugioh_rarity"). */
+function propertyEnding(record: unknown, suffix: string): unknown {
+  if (!record || typeof record !== 'object') return undefined;
+  return Object.entries(record as ApiRecord).find(([key]) => key.endsWith(suffix))?.[1];
 }
 
 function productPrice(product: ApiRecord): number | null {
@@ -193,12 +206,14 @@ export async function getCardTraderPrices(cards: BinderCard[]): Promise<Record<n
     const gameId = Number(game?.id);
     if (!Number.isFinite(gameId)) continue;
     const setName = normalize(card.setName);
-    const expansion = catalog.expansions.find((item) => {
-      if (Number(item.game_id) !== gameId) return false;
-      const expansionName = normalize(item.name);
-      return expansionName === setName || normalize(item.code) === setName ||
-        (setName.length >= 5 && (expansionName.includes(setName) || setName.includes(expansionName)));
-    });
+    const expansions = catalog.expansions.filter((item) => Number(item.game_id) === gameId);
+    // Exact name or code first: "Dominaria" must not land on "Dominaria United".
+    const expansion = expansions.find((item) => normalize(item.name) === setName || normalize(item.code) === setName)
+      ?? (setName.length >= 5
+        ? expansions
+          .filter((item) => normalize(item.name).includes(setName) || setName.includes(normalize(item.name)))
+          .sort((a, b) => Math.abs(normalize(a.name).length - setName.length) - Math.abs(normalize(b.name).length - setName.length))[0]
+        : undefined);
     const expansionId = Number(expansion?.id);
     if (!Number.isFinite(expansionId)) continue;
     groups.set(expansionId, [...(groups.get(expansionId) ?? []), card]);
@@ -222,17 +237,37 @@ export async function getCardTraderPrices(cards: BinderCard[]): Promise<Record<n
         return Array.isArray(listed) ? listed as ApiRecord[] : allProducts.filter((product) => String(product.blueprint_id) === blueprintId);
       };
 
+      const propertiesOf = (product: ApiRecord) => (product.properties_hash ?? product.properties ?? {}) as ApiRecord;
+      /** Keeps the blueprints that match, unless none does (then the filter is not informative). */
+      const narrow = (ids: string[], test: (blueprint: ApiRecord | undefined, products: ApiRecord[]) => boolean) => {
+        const kept = ids.filter((id) => test(blueprints.find((blueprint) => String(blueprint.id) === id), productsOf(id)));
+        return kept.length ? kept : ids;
+      };
+
       for (const card of expansionCards) {
-        let blueprintIds = blueprints.filter((blueprint) => blueprintMatches(blueprint, card)).map((blueprint) => String(blueprint.id));
-        // Same name in several versions (alternate art, promos): narrow down by collector number.
+        // Magic: the Scryfall id identifies the printing, but CardTrader links the English one, so an
+        // Italian copy falls back to name and collector number.
+        const exact = card.source === 'scryfall' && card.externalId
+          ? blueprints.filter((blueprint) => blueprint.scryfall_id === card.externalId)
+          : [];
+        let blueprintIds = (exact.length ? exact : blueprints.filter((blueprint) => nameMatches(blueprint, card)))
+          .map((blueprint) => String(blueprint.id));
+        // Same name in several versions (alternate art, promos, rarities): narrow down by number, then rarity.
         if (blueprintIds.length > 1 && card.collectorNumber) {
-          const wanted = normalize(card.collectorNumber.split('/')[0]).replace(/^0+/, '');
-          const numbered = blueprintIds.filter((id) => productsOf(id).some((product) => {
-            const properties = (product.properties_hash ?? product.properties ?? {}) as ApiRecord;
-            const number = normalize(properties.collector_number ?? properties.collectorNumber).replace(/^0+/, '');
-            return number && number === wanted;
-          }));
-          if (numbered.length) blueprintIds = numbered;
+          const wanted = numberKey(card.collectorNumber);
+          blueprintIds = narrow(blueprintIds, (blueprint, products) => {
+            const own = numberKey(propertyEnding(blueprint?.fixed_properties, 'collector_number') ?? blueprint?.collector_number);
+            if (own) return own === wanted;
+            return products.some((product) => numberKey(propertyEnding(propertiesOf(product), 'collector_number')) === wanted);
+          });
+        }
+        if (blueprintIds.length > 1 && card.rarity) {
+          const wanted = normalize(card.rarity);
+          blueprintIds = narrow(blueprintIds, (blueprint, products) => {
+            const own = normalize(propertyEnding(blueprint?.fixed_properties, 'rarity') ?? blueprint?.rarity);
+            if (own) return own === wanted;
+            return products.some((product) => normalize(propertyEnding(propertiesOf(product), 'rarity')) === wanted);
+          });
         }
         result[card.id] = closestOffer(card, blueprintIds.flatMap(productsOf));
       }

@@ -2,6 +2,7 @@ import type { SQLiteDatabase } from 'expo-sqlite';
 import type { GameId } from '../db/cards';
 import { normalizeText } from '../catalog/cache';
 import { onepieceProvider } from '../catalog/onepiece';
+import { pokemonProvider } from '../catalog/pokemon';
 import { scryfallFuzzyName, scryfallPrinting } from '../catalog/scryfall';
 import type { CatalogCard } from '../catalog/types';
 import { ensureYugiohIndex, findYugiohPrintBySetNumber, searchYugiohIndex } from '../catalog/yugiohIndex';
@@ -106,7 +107,19 @@ async function identifyOnePiece(lines: OcrLine[], name: string): Promise<ScanRes
   return { kind: 'query', query: name };
 }
 
-/** Recognizes a card from the text read on its photo. Pokémon only gets the name guess for now. */
+// --- Pokémon: only the name at the top, matched exactly against TCGdex -----------------------
+
+async function identifyPokemon(name: string): Promise<ScanResult> {
+  if (name.length >= 3) {
+    const target = normalizeText(name);
+    const found = (await pokemonProvider.search(name).catch(() => []))
+      .find((card) => [card.name, card.nameIt, card.nameEn].some((value) => normalizeText(value) === target));
+    if (found) return { kind: 'card', card: found, via: 'name' };
+  }
+  return { kind: 'query', query: name };
+}
+
+/** Recognizes a card from the text read on its photo. */
 export async function identifyCard(db: SQLiteDatabase, game: GameId, lines: OcrLine[]): Promise<ScanResult> {
   const name = guessName(lines);
   switch (game) {
@@ -117,6 +130,6 @@ export async function identifyCard(db: SQLiteDatabase, game: GameId, lines: OcrL
     case 'onepiece':
       return identifyOnePiece(lines, name);
     default:
-      return { kind: 'query', query: name };
+      return identifyPokemon(name);
   }
 }
