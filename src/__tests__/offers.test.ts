@@ -1,6 +1,6 @@
 import { describe, expect, it } from '@jest/globals';
 import type { BinderCard } from '../db/cards';
-import { closestOffer, numberKey } from '../catalog/offers';
+import { artOf, closestOffer, looksAlternate, numberKey } from '../catalog/offers';
 
 const card = (overrides: Partial<BinderCard> = {}): BinderCard => ({
   id: 1, game: 'magic', name: 'Fulmine', nameEn: 'Lightning Bolt', nameIt: 'Fulmine', externalId: null, source: 'scryfall',
@@ -45,5 +45,20 @@ describe('numberKey', () => {
   it('treats language variants and printed totals as the same number', () => {
     expect(numberKey('MAMS-IT040')).toBe(numberKey('MAMS-EN040'));
     expect(numberKey('025/165')).toBe('25');
+  });
+});
+
+describe('Yu-Gi-Oh! artworks', () => {
+  it('reads the artwork from the printing id', () => {
+    expect(artOf('48686504:RA04-IT024:Secret Rare')).toBe(1);
+    expect(artOf('48686504:RA04-IT024:Secret Rare:a2')).toBe(2);
+    expect(artOf(null)).toBe(1);
+  });
+  it('recognises alternate-art blueprints', () => {
+    expect(looksAlternate({ name: 'Aleister the Invoker (Alternate Art)' })).toBe(true);
+    expect(looksAlternate({ name: 'Aleister the Invoker', version: 'V.2' })).toBe(true);
+    expect(looksAlternate({ name: 'Aleister the Invoker', fixed_properties: { yugioh_version: 'Alt Art' } })).toBe(true);
+    expect(looksAlternate({ name: 'Aleister the Invoker' })).toBe(false);
+    expect(looksAlternate({ name: 'Sangan', version: 'Version 1' })).toBe(false);
   });
 });

@@ -3,7 +3,7 @@ import { router, useFocusEffect, useLocalSearchParams } from 'expo-router';
 import { useSQLiteContext } from 'expo-sqlite';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { BackHandler, FlatList, Pressable, ScrollView, StyleSheet, Text, TextInput, useWindowDimensions, View } from 'react-native';
-import { BinderCard, getGame, listCards, removeCard, removeCards, setCardQuantity, type Game } from '../db/cards';
+import { BinderCard, getGame, listCards, removeCard, removeCards, setCardImage, setCardQuantity, type Game } from '../db/cards';
 import Storage from 'expo-sqlite/kv-store';
 import { getCardTraderPrices, getCardTraderToken, type PriceMatch } from '../catalog/cardtrader';
 import { getCardmarketPrices, type MarketPrice } from '../catalog/cardmarket';
@@ -234,7 +234,7 @@ export default function BinderScreen() {
   }, [cards, query, rarity, expansion, color, cardType, family, detailsOf]);
 
   // Prices only when a CardTrader token is configured, and only when the set of cards changes.
-  const priceKey = allCards.map((card) => `${card.id}:${card.setName}:${card.collectorNumber}:${card.language}:${card.condition}:${card.foil}`).join('|');
+  const priceKey = allCards.map((card) => `${card.id}:${card.externalId}:${card.setName}:${card.collectorNumber}:${card.language}:${card.condition}:${card.foil}`).join('|');
   useEffect(() => {
     let active = true;
     void (async () => {
@@ -250,7 +250,15 @@ export default function BinderScreen() {
         return;
       }
       const found = await getCardTraderPrices(allCards).catch(() => null);
-      if (active) setPrices(found);
+      if (!active) return;
+      setPrices(found?.prices ?? null);
+      // Yu-Gi-Oh!: CardTrader's picture of the exact version (alternate artworks) replaces the usual one.
+      const changed = Object.entries(found?.images ?? {})
+        .map(([id, uri]) => ({ id: Number(id), uri }))
+        .filter(({ id, uri }) => allCards.find((card) => card.id === id)?.imageUri !== uri);
+      if (!changed.length) return;
+      for (const { id, uri } of changed) await setCardImage(db, id, uri);
+      if (active) setAllCards((current) => current.map((card) => ({ ...card, imageUri: changed.find((item) => item.id === card.id)?.uri ?? card.imageUri })));
     })();
     return () => { active = false; };
     // eslint-disable-next-line react-hooks/exhaustive-deps -- priceKey captures the relevant card fields.

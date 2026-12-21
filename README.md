@@ -30,7 +30,7 @@ La prima esecuzione può chiedere di configurare/collegare il progetto EAS e le 
 ## Funzionalità
 
 - Collezione locale su SQLite: nome italiano e inglese, set, numero, rarità, lingua della copia, quantità e condizione (M → PO).
-- Home con un raccoglitore per gioco (Magic, Yu-Gi-Oh!, One Piece, Pokémon): ogni riquadro mostra le ultime carte aggiunte e il valore stimato (prezzi Cardmarket), con il totale della collezione in alto.
+- Home con un raccoglitore per gioco (Magic, Yu-Gi-Oh!, One Piece, Pokémon): ogni riquadro mostra 3 carte casuali della collezione e il valore stimato (prezzi Cardmarket), con il totale della collezione in alto.
 - Raccoglitore con ricerca (anche per nome inglese o numero), filtri per rarità, set, tipo e, per Magic, colore; vista griglia o elenco. Tocca per modificare, tieni premuto per rimuovere (l'immagine salvata viene cancellata).
 - Aggiunta carta: cerca per nome in italiano o inglese, poi scegli set e versione; in alternativa inserimento manuale.
 - Scanner continuo (pulsante ◎): inquadra le carte una dopo l'altra, senza premere nulla, finché non tocchi "Fine". Le riconosce dal testo stampato, sul telefono e offline: Yu-Gi-Oh! dal codice del set (es. MAMS-IT040), Magic da set e numero in basso a sinistra (es. DMU • IT, 0123) o dal nome, One Piece dal codice (es. OP01-024), Pokémon dal nome. Poi un riepilogo permette di correggere set, versione, lingua, condizione, finitura e quantità prima di inserirle tutte insieme. Le foto non vengono salvate: nel raccoglitore va l'immagine del catalogo.
@@ -57,6 +57,7 @@ YGOPRODeck non ha i nomi italiani delle carte recenti, quindi l'app usa un indic
 
 - L'app lo scarica da `EXPO_PUBLIC_YGO_INDEX_URL` (vedi `src/catalog/config.ts`), lo salva in SQLite e controlla se c'è un indice nuovo ogni 7 giorni.
 - **L'URL deve essere pubblico.** Con il repository privato `raw.githubusercontent.com` non è raggiungibile: pubblica il branch `ygo-data` in un repository pubblico (o su un altro host) e imposta l'URL in un file `.env`.
+- Ogni stampa ha set, rarità, lingua e illustrazione: nei set come i Rarity Collection lo stesso codice e la stessa rarità possono avere l'arte originale e una alternativa, che diventano due versioni distinte ("Arte alternativa 2"). L'immagine resta quella principale di YGOPRODeck. Un indice salvato prima di questa novità viene riscaricato da solo.
 - Finché l'indice non è disponibile la ricerca usa YGOPRODeck online (meno nomi italiani recenti).
 - Per generarlo a mano: `node scripts/build-yugioh-index.mjs` (scarica il dump, ~160 MB, e scrive `ygo-index.json`).
 
@@ -67,6 +68,8 @@ YGOPRODeck non ha i nomi italiani delle carte recenti, quindi l'app usa un indic
 **CardTrader** (facoltativo):
 
 Con un token personale CardTrader (Impostazioni ⚙ nella home) i raccoglitori mostrano il prezzo dell’offerta più simile alla tua copia: stessa lingua, poi condizione più vicina, poi stessa finitura (foil/normale); se non ce ne sono, inglese e poi altre lingue. Fra offerte ugualmente simili vale la più economica; le copie gradate sono escluse. Quando l’offerta differisce, il prezzo è marcato con ≈ e la vista elenco dice cosa cambia (es. “inglese · SP”). Per Magic la stampa è riconosciuta esattamente tramite l’id Scryfall. Il token resta cifrato sul dispositivo. Non si fa scraping di marketplace.
+
+Per Yu-Gi-Oh! CardTrader dà anche l’immagine della versione esatta, comprese le arti alternative: la carta nel raccoglitore la usa solo quando un solo blueprint corrisponde a set, numero, rarità e illustrazione; altrimenti resta l’immagine di YGOPRODeck.
 
 I prezzi restano salvati sul telefono (CardTrader 6 ore, Cardmarket 12 ore, una voce per carta): aggiungendo una carta si scarica solo il suo prezzo, e CardTrader scarica al massimo due espansioni alla volta.
 

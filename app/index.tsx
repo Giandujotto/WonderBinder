@@ -15,8 +15,14 @@ export default function HomeScreen() {
   const tileWidth = (Math.min(width, 520) - 40 - 12) / 2;
   const [marketPrices, setMarketPrices] = useState<Record<number, MarketPrice> | null>(null);
 
+  /** Three random cards with a picture per binder, drawn again each time the home comes back into view. */
+  const [showcase, setShowcase] = useState<Map<string, BinderCard[]>>(() => new Map());
+
   useFocusEffect(useCallback(() => {
-    void listCards(db).then(setCards);
+    void listCards(db).then((found) => {
+      setCards(found);
+      setShowcase(pickShowcase(found));
+    });
   }, [db]));
 
   // Cardmarket prices (no token needed); each card's price is cached, so this is cheap after the first time.
@@ -30,8 +36,8 @@ export default function HomeScreen() {
   }, [priceKey]);
 
   const stats = useMemo(() => {
-    const byGame = new Map<string, { copies: number; recent: BinderCard[]; value: number; priced: boolean }>(
-      GAMES.map((game) => [game.id, { copies: 0, recent: [], value: 0, priced: false }]),
+    const byGame = new Map<string, { copies: number; value: number; priced: boolean }>(
+      GAMES.map((game) => [game.id, { copies: 0, value: 0, priced: false }]),
     );
     let value = 0;
     let priced = false;
@@ -39,7 +45,6 @@ export default function HomeScreen() {
       const entry = byGame.get(card.game);
       if (!entry) continue;
       entry.copies += card.quantity;
-      if (entry.recent.length < 3 && card.imageUri) entry.recent.push(card);
       const price = marketPrices?.[card.id]?.price;
       if (price != null) {
         entry.value += price * card.quantity;
@@ -82,7 +87,7 @@ export default function HomeScreen() {
         <View style={styles.grid}>
           {GAMES.map((game) => {
             const entry = stats.byGame.get(game.id)!;
-            return <BinderTile key={game.id} game={game} width={tileWidth} copies={entry.copies} recent={entry.recent} value={entry.priced ? entry.value : null} />;
+            return <BinderTile key={game.id} game={game} width={tileWidth} copies={entry.copies} recent={showcase.get(game.id) ?? []} value={entry.priced ? entry.value : null} />;
           })}
         </View>
       </ScrollView>
@@ -92,6 +97,18 @@ export default function HomeScreen() {
 
 function euro(value: number) {
   return `€ ${value.toLocaleString('it-IT', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+}
+
+/** Up to three different cards with a picture for each game, in random order. */
+function pickShowcase(cards: BinderCard[]) {
+  const result = new Map<string, BinderCard[]>();
+  const shuffled = cards.filter((card) => card.imageUri).map((card) => ({ card, key: Math.random() })).sort((a, b) => a.key - b.key);
+  for (const { card } of shuffled) {
+    const picks = result.get(card.game) ?? [];
+    if (picks.length < 3 && !picks.some((pick) => pick.imageUri === card.imageUri)) picks.push(card);
+    result.set(card.game, picks);
+  }
+  return result;
 }
 
 function BinderTile({ game, width, copies, recent, value }: { game: Game; width: number; copies: number; recent: BinderCard[]; value: number | null }) {

@@ -2,7 +2,7 @@ import { Platform } from 'react-native';
 import * as SecureStore from 'expo-secure-store';
 import type { BinderCard } from '../db/cards';
 import { cached, inBatches, readCached, writeCached } from './cache';
-import { closestOffer, normalize, numberKey, type PriceMatch } from './offers';
+import { artOf, closestOffer, looksAlternate, normalize, numberKey, type PriceMatch } from './offers';
 
 export type { PriceMatch } from './offers';
 
@@ -100,6 +100,20 @@ function propertyEnding(record: unknown, suffix: string): unknown {
   return Object.entries(record as ApiRecord).find(([key]) => key.endsWith(suffix))?.[1];
 }
 
+/** Picture of a blueprint, as an absolute URL ("image_url", or "image.url" in older payloads). */
+function blueprintImage(blueprint: ApiRecord | undefined): string | null {
+  if (!blueprint) return null;
+  const image = blueprint.image as ApiRecord | undefined;
+  const show = image?.show as ApiRecord | undefined;
+  const raw = [blueprint.image_url, image?.url, show?.url].find((value) => typeof value === 'string' && value.length > 0) as string | undefined;
+  if (!raw) return null;
+  return raw.startsWith('/') ? `https://www.cardtrader.com${raw}` : raw;
+}
+
+const IMAGE_TTL = 30 * 24 * HOUR;
+/** The printing decides the picture: same id, same blueprint. */
+const imageCacheKey = (card: BinderCard) => `cardtrader:image:v1:${card.externalId ?? ''}`;
+
 /** Everything the closest offer depends on: a change to the copy asks CardTrader again. */
 function priceCacheKey(card: BinderCard) {
   return ['cardtrader:price:v1', card.game, card.externalId ?? normalize(card.nameEn ?? card.name), card.setName, card.collectorNumber, card.rarity, card.language, card.condition, card.foil ? 1 : 0]
@@ -107,10 +121,20 @@ function priceCacheKey(card: BinderCard) {
     .join(':');
 }
 
-export async function getCardTraderPrices(cards: BinderCard[]): Promise<Record<number, PriceMatch | null>> {
+export type CardTraderResult = {
+  prices: Record<number, PriceMatch | null>;
+  /**
+   * Yu-Gi-Oh! pictures of the exact version (alternate artworks included), by card id. Only when one
+   * blueprint matches set, number, rarity and artwork: otherwise the card keeps its picture.
+   */
+  images: Record<number, string>;
+};
+
+export async function getCardTraderPrices(cards: BinderCard[]): Promise<CardTraderResult> {
   const result: Record<number, PriceMatch | null> = Object.fromEntries(cards.map((card) => [card.id, null]));
+  const images: Record<number, string> = {};
   const token = await getCardTraderToken();
-  if (!token) return result;
+  if (!token) return { prices: result, images };
   const headers = { Authorization: `Bearer ${token}` };
   const catalog = await getCatalog(token);
   const groups = new Map<number, BinderCard[]>();
@@ -118,7 +142,10 @@ export async function getCardTraderPrices(cards: BinderCard[]): Promise<Record<n
   for (const card of cards) {
     if (!card.setName) continue;
     const hit = await readCached<PriceMatch | null>(priceCacheKey(card));
-    if (hit) {
+    // Yu-Gi-Oh! also wants the picture: without a stored answer the set is read again.
+    const image = card.game === 'yugioh' && card.externalId ? await readCached<string | null>(imageCacheKey(card)) : null;
+    if (image?.data) images[card.id] = image.data;
+    if (hit && (card.game !== 'yugioh' || !card.externalId || image)) {
       result[card.id] = hit.data;
       continue;
     }
@@ -199,15 +226,29 @@ export async function getCardTraderPrices(cards: BinderCard[]): Promise<Record<n
             return products.some((product) => normalize(propertyEnding(propertiesOf(product), 'rarity')) === wanted);
           });
         }
+        // Same number and rarity in two artworks (Rarity Collection…): the version name tells them apart.
+        if (card.game === 'yugioh' && blueprintIds.length > 1) {
+          const alternate = artOf(card.externalId) > 1;
+          const byArt = blueprintIds.filter((id) => looksAlternate(blueprintById.get(id)) === alternate);
+          if (byArt.length) blueprintIds = byArt;
+        }
         result[card.id] = closestOffer(card, blueprintIds.flatMap(productsOf));
         await writeCached(priceCacheKey(card), result[card.id], PRICE_TTL);
+        if (card.game === 'yugioh' && card.externalId) {
+          // Only an unambiguous match: a wrong picture is worse than the usual one.
+          // The blueprint must also agree on the artwork, alternate or not.
+          const only = blueprintIds.length === 1 ? blueprintById.get(blueprintIds[0]) : undefined;
+          const picture = only && looksAlternate(only) === artOf(card.externalId) > 1 ? blueprintImage(only) : null;
+          if (picture) images[card.id] = picture;
+          await writeCached(imageCacheKey(card), picture, IMAGE_TTL);
+        }
       }
     } catch {
       // One unavailable expansion should not discard prices from the others.
     }
   });
 
-  return result;
+  return { prices: result, images };
 }
 
 export async function verifyCardTraderToken(token: string): Promise<{ ok: true } | { ok: false; message: string }> {

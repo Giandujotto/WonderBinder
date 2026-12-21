@@ -89,6 +89,7 @@ export function createYugiohProvider(db: SQLiteDatabase): CardCatalogProvider {
         rarity: print.rarity,
         language: print.language,
         released: print.released,
+        art: print.art,
       }));
       const source = prints.length
         ? prints
@@ -98,12 +99,19 @@ export function createYugiohProvider(db: SQLiteDatabase): CardCatalogProvider {
             rarity: set.set_rarity ?? '',
             language: 'en' as const,
             released: '',
+            art: 1,
           }));
+      // Same code and rarity with two artworks (Rarity Collection…): two versions, told apart by the label.
+      const arts = new Map<string, Set<number>>();
+      for (const print of source) {
+        const key = `${print.setNumber}:${print.rarity}`;
+        arts.set(key, (arts.get(key) ?? new Set()).add(print.art));
+      }
       const printings: CatalogPrinting[] = source
         .filter((print) => print.setName)
         .map((print) => ({
           ...card,
-          externalId: `${passcode}:${print.setNumber}:${print.rarity}`,
+          externalId: yugiohPrintingId(passcode, print.setNumber, print.rarity, print.art),
           language: print.language,
           name: print.language === 'en' ? card.nameEn ?? card.name : card.nameIt ?? card.name,
           setName: print.setName,
@@ -113,7 +121,12 @@ export function createYugiohProvider(db: SQLiteDatabase): CardCatalogProvider {
           collectorNumber: print.setNumber,
           collectorNumberLabel: print.setNumber,
           rarity: print.rarity || undefined,
-          finishLabel: [print.rarity, print.language.toUpperCase()].filter(Boolean).join(' · '),
+          finishLabel: [
+            print.rarity,
+            print.language.toUpperCase(),
+            // The alternate artwork is always named; the usual one only when both exist.
+            print.art > 1 || (arts.get(`${print.setNumber}:${print.rarity}`)?.size ?? 0) > 1 ? artLabel(print.art) : null,
+          ].filter(Boolean).join(' · '),
         }));
       return printings.length ? printings : [card];
     },
@@ -121,6 +134,16 @@ export function createYugiohProvider(db: SQLiteDatabase): CardCatalogProvider {
 }
 
 /** Konami passcode of a saved printing id ("46986414:LOB-EN005:Ultra Rare" → "46986414"). */
+/**
+ * Printing id "passcode:set number:rarity", plus ":a2" for an alternate artwork. Ids of the usual
+ * artwork stay as they were before artworks were tracked, so saved cards keep matching.
+ */
+export function yugiohPrintingId(passcode: string, setNumber: string, rarity: string, art = 1) {
+  return `${passcode}:${setNumber}:${rarity}${art > 1 ? `:a${art}` : ''}`;
+}
+
+const artLabel = (art: number) => (art > 1 ? `Arte alternativa ${art}` : 'Arte originale');
+
 export function yugiohPasscode(externalId: string) {
   return externalId.split(':')[0];
 }

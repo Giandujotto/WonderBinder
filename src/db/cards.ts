@@ -242,6 +242,11 @@ export async function addOrMergeCard(db: SQLiteDatabase, card: NewCard): Promise
 }
 
 /** Changes the number of copies; 0 or less removes the card. */
+/** Replaces the picture of a saved card (e.g. CardTrader's image of its exact version). */
+export async function setCardImage(db: SQLiteDatabase, id: number, imageUri: string): Promise<void> {
+  await db.runAsync('UPDATE cards SET image_uri = ? WHERE id = ?', imageUri, id);
+}
+
 export async function setCardQuantity(db: SQLiteDatabase, id: number, quantity: number): Promise<void> {
   if (quantity <= 0) {
     await removeCard(db, id);

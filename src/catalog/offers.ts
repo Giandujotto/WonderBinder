@@ -112,3 +112,21 @@ export function closestOffer(card: BinderCard, products: ApiRecord[]): PriceMatc
   }
   return best?.match ?? null;
 }
+
+/** Alternate artwork of a Yu-Gi-Oh! printing, from its id ("passcode:set:rarity:a2"); 1 for the usual one. */
+export function artOf(externalId: string | null): number {
+  const match = externalId?.match(/:a(\d+)$/);
+  return match ? Number(match[1]) : 1;
+}
+
+/** Words CardTrader uses for an alternate artwork in a blueprint's name or version. */
+const ALTERNATE = /alternate|alt\.?\s*art|\bv\.?\s*[2-9]\b|\(\s*[2-9]\s*\)|\bart\s*[2-9]\b/i;
+export function looksAlternate(blueprint: Record<string, unknown> | undefined) {
+  if (!blueprint) return false;
+  return [blueprint.name, blueprint.version, versionProperty(blueprint.fixed_properties)].some((value) => typeof value === 'string' && ALTERNATE.test(value));
+}
+
+function versionProperty(record: unknown): unknown {
+  if (!record || typeof record !== 'object') return undefined;
+  return Object.entries(record as Record<string, unknown>).find(([key]) => key.endsWith('version'))?.[1];
+}

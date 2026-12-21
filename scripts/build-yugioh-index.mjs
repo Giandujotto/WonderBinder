@@ -48,7 +48,10 @@ for (const card of cards) {
         setIndex.set(setKey, sets.length);
         sets.push([print.set_name, print.print_date ?? '']);
       }
-      prints.push([print.set_number, setIndex.get(setKey), intern(rarities, rarityIndex, print.rarity ?? ''), flag]);
+      // Fifth element only for alternate artworks ("art_id" 2, 3…): older apps ignore it.
+      const art = Number(print.art_id) > 1 ? Number(print.art_id) : null;
+      prints.push(art ? [print.set_number, setIndex.get(setKey), intern(rarities, rarityIndex, print.rarity ?? ''), flag, art]
+        : [print.set_number, setIndex.get(setKey), intern(rarities, rarityIndex, print.rarity ?? ''), flag]);
     }
   }
   rows.push([id, en, card.name?.it ?? null, card.typeline ?? card.card_type ?? null, prints]);
