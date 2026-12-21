@@ -10,6 +10,7 @@ import { useCatalogProviders } from '../src/catalog';
 import { getCardmarketPrices, type MarketPrice } from '../src/catalog/cardmarket';
 import { bestPrinting, catalogFields, catalogImage, sameNumber, storedCatalogCard } from '../src/catalog/save';
 import type { CatalogCard, CatalogPrinting } from '../src/catalog/types';
+import { promoVersions, regularVersion } from '../src/catalog/promos';
 import { CardArt, Chip, IconButton, ScreenHeader, SectionLabel } from '../src/components/ui';
 import { Dropdown } from '../src/components/Dropdown';
 import { groupLabel } from '../src/components/Groups';
@@ -163,6 +164,16 @@ export default function AddCardScreen() {
   }, [printings]);
   const printingsInSet = useMemo(() => printings.filter((p) => setKeyOf(p) === selectedSetKey), [printings, selectedSetKey]);
   const printing = printingsInSet.find((p) => p.externalId === selectedPrintingId) ?? printingsInSet[0];
+
+  const promos = useMemo(() => promoVersions(printings, printing), [printings, printing]);
+  const regular = useMemo(() => regularVersion(printings, printing, language), [printings, printing, language]);
+  /** A stamped promo, or back to the set card: the language chosen for the copy stays. */
+  const chooseVersion = (next: CatalogPrinting | undefined) => {
+    if (!next) return;
+    setSelectedSetKey(setKeyOf(next));
+    setSelectedPrintingId(next.externalId);
+    setOpenMenu(null);
+  };
 
   /** The user's language choice also picks the catalog printing in that language, when there is one. */
   const chooseLanguage = (id: string) => {
@@ -419,6 +430,28 @@ export default function AddCardScreen() {
                       onPress: () => chooseSet(key),
                     }))}
                   />
+                  {promos.length > 0 && (
+                    <>
+                      <Text style={[styles.fieldLabel, styles.fieldSpacing]}>Promo con timbro</Text>
+                      <View style={styles.promoRow}>
+                        <Chip
+                          label="Normale"
+                          active={!promos.some((promo) => promo.printing.externalId === printing?.externalId)}
+                          color={currentGame.color}
+                          onPress={() => chooseVersion(regular)}
+                        />
+                        {promos.map((promo) => (
+                          <Chip
+                            key={promo.printing.externalId}
+                            label={promo.label}
+                            active={promo.printing.externalId === printing?.externalId}
+                            color={currentGame.color}
+                            onPress={() => chooseVersion(promo.printing)}
+                          />
+                        ))}
+                      </View>
+                    </>
+                  )}
                   {printingsInSet.length > 1 ? (
                     <>
                       <Text style={[styles.fieldLabel, styles.fieldSpacing]}>Versione</Text>
@@ -550,6 +583,7 @@ export default function AddCardScreen() {
 }
 
 const styles = StyleSheet.create({
+  promoRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
   flex: { flex: 1 },
   safeArea: { flex: 1, backgroundColor: colors.background },
   headerWrap: { paddingHorizontal: 20 },

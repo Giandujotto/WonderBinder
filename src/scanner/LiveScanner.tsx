@@ -1,7 +1,9 @@
-import { useCallback } from 'react';
+import { useCallback, useEffect, useMemo } from 'react';
 import { StyleSheet } from 'react-native';
 import { Camera, CommonResolutions, useCameraDevice, useCameraPermission, useFrameOutput, type Frame } from 'react-native-vision-camera';
-import { useTextRecognition, type Text } from 'react-native-vision-camera-ocr-plus';
+import type { Text } from 'react-native-vision-camera-ocr-plus';
+// Not re-exported by the package index; its hook would throw during render if ML Kit fails.
+import { createTextRecognitionPlugin } from 'react-native-vision-camera-ocr-plus/src/scanText';
 import { scheduleOnRN } from 'react-native-worklets';
 import type { OcrLine } from './ocr';
 
@@ -32,18 +34,29 @@ function toLines(text: Text): OcrLine[] {
  * The camera preview, read continuously: ML Kit reads the text of the live frames on the device,
  * with no photo taken or saved, and `onLines` receives the lines a few times a second.
  */
-export function LiveScanner({ active, torch, zoomStep, onLines, onReady }: {
+export function LiveScanner({ active, torch, zoomStep, onLines, onReady, onUnavailable }: {
   active: boolean;
   torch: boolean;
   zoomStep: number;
   onLines: (lines: OcrLine[]) => void;
   onReady?: () => void;
-  /** Only the web version calls it: there is no live recognition in the browser. */
+  /** Called when text recognition cannot start (always in the browser). */
   onUnavailable?: () => void;
 }) {
   const device = useCameraDevice('back');
   // Every other frame goes to ML Kit while it is free; the rest are dropped at once.
-  const { scanText } = useTextRecognition({ language: 'latin', frameSkipThreshold: 2 });
+  // Created here rather than with useTextRecognition: if ML Kit cannot start, the scanner says so
+  // instead of closing the app.
+  const plugin = useMemo(() => {
+    try {
+      return createTextRecognitionPlugin({ language: 'latin', frameSkipThreshold: 2 });
+    } catch (error) {
+      console.warn('Text recognition unavailable', error);
+      return null;
+    }
+  }, []);
+  const scanText = plugin?.scanText;
+  useEffect(() => { if (!plugin) onUnavailable?.(); }, [plugin, onUnavailable]);
 
   const deliver = useCallback((text: Text) => onLines(toLines(text)), [onLines]);
 
@@ -55,6 +68,7 @@ export function LiveScanner({ active, torch, zoomStep, onLines, onReady }: {
     onFrame: useCallback((frame: Frame) => {
       'worklet';
       try {
+        if (!scanText) return;
         const text = scanText(frame);
         const now = Date.now();
         const state = globalThis as unknown as { __wbLastRead?: number };
@@ -70,7 +84,7 @@ export function LiveScanner({ active, torch, zoomStep, onLines, onReady }: {
     }, [scanText, deliver]),
   });
 
-  if (!device) return null;
+  if (!device || !plugin) return null;
   const zoom = Math.min(Math.max(ZOOM_FACTORS[zoomStep] ?? 1, device.minZoom), device.maxZoom);
   return (
     <Camera

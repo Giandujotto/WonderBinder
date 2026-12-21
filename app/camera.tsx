@@ -170,7 +170,9 @@ export default function CameraScreen() {
 
   const onUnavailable = useCallback(() => {
     setRunning(false);
-    notify('Riconoscimento non disponibile', 'Il riconoscimento delle carte funziona nell’app installata sul telefono, non nel browser. Cerca la carta per nome.');
+    notify('Riconoscimento non disponibile', Platform.OS === 'web'
+      ? 'Il riconoscimento delle carte funziona nell’app installata sul telefono, non nel browser. Cerca la carta per nome.'
+      : 'Il riconoscimento del testo non è partito su questo telefono. Cerca la carta per nome.');
   }, []);
 
   useEffect(() => {
