@@ -294,7 +294,9 @@ export default function AddCardScreen() {
         && existing.collectorNumber === fields.collectorNumber
         && existing.setName === fields.setName);
       let imageUri: string | null = existing?.imageUri ?? null;
-      if (chosen && (!samePrinting || !imageUri || /^https?:/i.test(imageUri))) imageUri = (await catalogImage(chosen)) ?? imageUri;
+      // A remote picture is downloaded again only when it is the catalog's own (an earlier download
+      // failed): CardTrader's picture of the exact version stays.
+      if (chosen && (!samePrinting || !imageUri || imageUri === chosen.imageUrl)) imageUri = (await catalogImage(chosen)) ?? imageUri;
 
       let merged = false;
       if (existing) {

@@ -3,8 +3,8 @@ import { router, useLocalSearchParams } from 'expo-router';
 import { useSQLiteContext } from 'expo-sqlite';
 import * as Haptics from 'expo-haptics';
 import { SafeAreaView } from 'react-native-safe-area-context';
-import { ActivityIndicator, Platform, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
-import { notify } from '../src/dialogs';
+import { ActivityIndicator, BackHandler, Platform, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { confirmAction, notify } from '../src/dialogs';
 import { getGame } from '../src/db/cards';
 import { CardArt } from '../src/components/ui';
 import { normalizeText } from '../src/catalog/cache';
@@ -213,6 +213,30 @@ export default function CameraScreen() {
     updateCards(cardsRef.current.filter((item) => item.key !== key));
   };
 
+  /** Leaving with cards found asks first: they are saved only from the review. */
+  const close = useCallback(() => {
+    const copies = cardsRef.current.reduce((sum, item) => sum + item.quantity, 0);
+    if (!copies) {
+      router.back();
+      return;
+    }
+    confirmAction(
+      'Uscire dallo scanner?',
+      `${copies === 1 ? 'La carta trovata non verrà salvata' : `Le ${copies} carte trovate non verranno salvate`}. Per tenerle tocca «Fine».`,
+      'Esci',
+      () => { runningRef.current = false; router.back(); },
+    );
+  }, []);
+  // Android back does the same.
+  useEffect(() => {
+    const subscription = BackHandler.addEventListener('hardwareBackPress', () => {
+      if (!cardsRef.current.length) return false;
+      close();
+      return true;
+    });
+    return () => subscription.remove();
+  }, [close]);
+
   const finish = () => {
     runningRef.current = false;
     setRunning(false);
@@ -253,7 +277,7 @@ export default function CameraScreen() {
       <SafeAreaView style={styles.overlay} edges={['top', 'bottom']}>
         <View>
           <View style={styles.header}>
-            <Pressable onPress={() => router.back()} style={styles.closeButton} accessibilityLabel="Chiudi lo scanner"><Text style={styles.closeText}>×</Text></Pressable>
+            <Pressable onPress={close} style={styles.closeButton} accessibilityLabel="Chiudi lo scanner"><Text style={styles.closeText}>×</Text></Pressable>
             <View style={styles.headerText}>
               <Text style={[styles.headerEyebrow, { color: game.color }]}>SCANNER · {game.label.toUpperCase()}</Text>
               <Text style={styles.headerTitle}>{running ? 'Passa le carte una alla volta' : 'Scansione in pausa'}</Text>

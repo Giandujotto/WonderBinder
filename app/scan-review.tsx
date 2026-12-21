@@ -1,4 +1,5 @@
-import { promoVersions, regularVersion } from '../src/catalog/promos';
+import { foldedPromoSets, promoVersions, regularVersion } from '../src/catalog/promos';
+import { onlyFoil, printingInLanguage, versionKeyOf, versionsOf } from '../src/catalog/versions';
 import { useEffect, useMemo, useState } from 'react';
 import { router, useLocalSearchParams } from 'expo-router';
 import { useSQLiteContext } from 'expo-sqlite';
@@ -7,7 +8,7 @@ import { ActivityIndicator, Pressable, ScrollView, StyleSheet, Text, View } from
 import { notify } from '../src/dialogs';
 import { addOrMergeCard, CONDITIONS, getGame, languagesFor, type GameId } from '../src/db/cards';
 import { useCatalogProviders } from '../src/catalog';
-import { catalogFields, catalogImage, sameNumber } from '../src/catalog/save';
+import { catalogFields, catalogImage } from '../src/catalog/save';
 import type { CatalogPrinting } from '../src/catalog/types';
 import { CardArt, Chip, ScreenHeader, SectionLabel } from '../src/components/ui';
 import { Dropdown } from '../src/components/Dropdown';
@@ -72,11 +73,19 @@ export default function ScanReviewScreen() {
     // eslint-disable-next-line react-hooks/exhaustive-deps -- reload only when another card is opened.
   }, [expanded, open?.printings, provider]);
 
+  /** Promo sets ("PNEO") are chosen from the promo row of their main set, not listed as sets. */
+  const foldedSets = useMemo(() => foldedPromoSets(open?.printings ?? []), [open?.printings]);
   const setOptions = useMemo(() => {
     const options = new Map<string, CatalogPrinting>();
-    for (const printing of open?.printings ?? []) if (!options.has(setKeyOf(printing))) options.set(setKeyOf(printing), printing);
+    for (const printing of open?.printings ?? []) {
+      if (foldedSets.has(printing.setCode?.toUpperCase() ?? '')) continue;
+      if (!options.has(setKeyOf(printing))) options.set(setKeyOf(printing), printing);
+    }
     return [...options.entries()];
-  }, [open?.printings]);
+  }, [open?.printings, foldedSets]);
+
+  /** The finish saved for a card: a printing made in one finish only (prerelease promos are foil) decides it. */
+  const foilOf = (item: ReviewItem) => (game === 'magic' ? onlyFoil(item.printing) ?? item.foil : item.foil);
 
   const applyConditionToAll = (condition: string) => setItems((current) => current.map((item) => ({ ...item, condition })));
 
@@ -105,7 +114,7 @@ export default function ScanReviewScreen() {
           language: item.language ?? fields.language,
           quantity: item.quantity,
           condition: item.condition,
-          foil: game !== 'yugioh' && item.foil,
+          foil: game !== 'yugioh' && foilOf(item),
           purchasePrice: null,
           marketValue: null,
           imageUri: await catalogImage(chosen),
@@ -150,6 +159,13 @@ export default function ScanReviewScreen() {
               const inSet = (item.printings ?? []).filter((p) => setKeyOf(p) === setKeyOf(item.printing));
               const promos = promoVersions(item.printings ?? [], item.printing);
               const regular = regularVersion(item.printings ?? [], item.printing, item.language);
+              // Only the open card has its printings loaded: the folded promo sets are the open card's.
+              const foldedPromo = Boolean(isOpen && regular && foldedSets.has(item.printing.setCode?.toUpperCase() ?? ''));
+              const shownSet = foldedPromo && regular ? regular : item.printing;
+              const versions = versionsOf(inSet);
+              const version = versions.find((v) => v.key === versionKeyOf(item.printing));
+              const foil = foilOf(item);
+              const forcedFoil = game === 'magic' ? onlyFoil(item.printing) : null;
               return (
                 <View key={item.key} style={[styles.item, item.via === 'name' && styles.itemUnsure, isOpen && { borderColor: currentGame.border }]}>
                   <Pressable onPress={() => { setExpanded(isOpen ? null : item.key); setOpenMenu(null); }} style={styles.itemTop} accessibilityRole="button">
@@ -160,7 +176,7 @@ export default function ScanReviewScreen() {
                         {[item.printing.setName, numberOf(item.printing), item.language?.toUpperCase()].filter(Boolean).join(' · ')}
                       </Text>
                       <Text style={styles.itemMeta} numberOfLines={1}>
-                        {[CONDITIONS.find((c) => c.id === item.condition)?.short, item.foil ? 'Foil' : null].filter(Boolean).join(' · ')}
+                        {[CONDITIONS.find((c) => c.id === item.condition)?.short, foil ? 'Foil' : null].filter(Boolean).join(' · ')}
                       </Text>
                       {item.via === 'name' && <Text style={styles.unsure} numberOfLines={1}>Letta dal nome: tocca e scegli il set giusto</Text>}
                     </View>
@@ -182,18 +198,18 @@ export default function ScanReviewScreen() {
                         <>
                           <Text style={styles.fieldLabel}>Set</Text>
                           <Dropdown
-                            value={item.printing.setName ?? 'Set sconosciuto'}
-                            meta={item.printing.setReleasedAt?.slice(0, 4)}
+                            value={shownSet.setName ?? 'Set sconosciuto'}
+                            meta={shownSet.setReleasedAt?.slice(0, 4)}
                             open={openMenu === 'set'}
                             onToggle={() => setOpenMenu(openMenu === 'set' ? null : 'set')}
                             options={setOptions.map(([key, option]) => ({
                               key,
                               label: option.setName ?? 'Set sconosciuto',
                               meta: option.setReleasedAt?.slice(0, 4),
-                              active: key === setKeyOf(item.printing),
+                              active: key === setKeyOf(shownSet),
                               onPress: () => {
                                 const candidates = (item.printings ?? []).filter((p) => setKeyOf(p) === key);
-                                const next = candidates.find((p) => p.language === item.language) ?? candidates[0] ?? option;
+                                const next = printingInLanguage(candidates, item.language) ?? option;
                                 // Chosen by hand (even the same set): no longer a guess from the name.
                                 update(item.key, () => ({ printing: next, via: 'code' }));
                                 setOpenMenu(null);
@@ -223,19 +239,21 @@ export default function ScanReviewScreen() {
                               </View>
                             </>
                           )}
-                          {inSet.length > 1 && (
+                          {!foldedPromo && versions.length > 1 && (
                             <>
                               <Text style={[styles.fieldLabel, styles.spacing]}>Versione</Text>
                               <Dropdown
-                                value={[numberOf(item.printing), item.printing.finishLabel].filter(Boolean).join(' · ')}
+                                value={version?.label ?? 'Seleziona una versione'}
                                 open={openMenu === 'printing'}
                                 onToggle={() => setOpenMenu(openMenu === 'printing' ? null : 'printing')}
-                                options={inSet.map((option) => ({
-                                  key: option.externalId,
-                                  label: [numberOf(option), option.finishLabel].filter(Boolean).join(' · '),
-                                  active: option.externalId === item.printing.externalId,
+                                options={versions.map((option) => ({
+                                  key: option.key,
+                                  label: option.label,
+                                  active: option.key === version?.key,
                                   onPress: () => {
-                                    update(item.key, () => ({ printing: option, language: option.language ?? item.language, via: 'code' }));
+                                    // The language of the copy stays: the version's printing in that language when there is one.
+                                    const next = printingInLanguage(option.printings, item.language);
+                                    if (next) update(item.key, () => ({ printing: next, via: 'code' }));
                                     setOpenMenu(null);
                                   },
                                 }))}
@@ -253,7 +271,7 @@ export default function ScanReviewScreen() {
                             active={item.language === language.id}
                             color={currentGame.color}
                             onPress={() => update(item.key, (i) => {
-                              const match = (i.printings ?? []).find((p) => setKeyOf(p) === setKeyOf(i.printing) && p.language === language.id && sameNumber(numberOf(p), numberOf(i.printing)));
+                              const match = version?.printings.find((p) => p.language === language.id);
                               return { language: language.id, printing: match ?? i.printing };
                             })}
                           />
@@ -269,9 +287,10 @@ export default function ScanReviewScreen() {
                         <>
                           <Text style={[styles.fieldLabel, styles.spacing]}>Finitura</Text>
                           <View style={styles.chips}>
-                            <Chip label="Normale" active={!item.foil} color={currentGame.color} onPress={() => update(item.key, () => ({ foil: false }))} />
-                            <Chip label={game === 'pokemon' ? 'Holo / Reverse' : 'Foil'} active={item.foil} color={currentGame.color} onPress={() => update(item.key, () => ({ foil: true }))} />
+                            <Chip label="Normale" active={!foil} color={currentGame.color} onPress={() => update(item.key, () => ({ foil: false }))} />
+                            <Chip label={game === 'pokemon' ? 'Holo / Reverse' : 'Foil'} active={foil} color={currentGame.color} onPress={() => update(item.key, () => ({ foil: true }))} />
                           </View>
+                          {forcedFoil !== null && <Text style={type.caption}>{forcedFoil ? 'Questa versione esiste solo foil.' : 'Questa versione esiste solo non foil.'}</Text>}
                         </>
                       )}
                     </View>
