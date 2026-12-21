@@ -125,6 +125,15 @@ function nameInSet(name: string, set: string) {
   return lookup;
 }
 
+/**
+ * Whether the card's name is among the lines read. The video frame also shows what is around the
+ * card, so the top line is not always the name: any line that reads as the name counts.
+ */
+function nameSeen(card: CatalogCard, lines: OcrLine[], name: string) {
+  if (nameMatches(card, name)) return true;
+  return lines.some((line) => (line.text.match(/\p{L}/gu)?.length ?? 0) >= 5 && nameMatches(card, line.text));
+}
+
 async function identifyMagic(lines: OcrLine[], name: string): Promise<ScanResult> {
   const extra = readMagicExtraKind(lines);
   // Lowest lines first: the code is at the bottom, and the rules text can contain look-alikes.
@@ -144,7 +153,7 @@ async function identifyMagic(lines: OcrLine[], name: string): Promise<ScanResult
       for (const set of sets) {
         const card = await printing(set, number, language);
         if (!card) continue;
-        if (token || !name || nameMatches(card, name)) return { kind: 'card', card, via: 'code', language, foil, confirm: false };
+        if (token || !name || nameSeen(card, lines, name)) return { kind: 'card', card, via: 'code', language, foil, confirm: false };
         first ??= card;
       }
     }
@@ -153,7 +162,9 @@ async function identifyMagic(lines: OcrLine[], name: string): Promise<ScanResult
     if (name && !token) {
       for (const set of sets) {
         const byName = await nameInSet(name, set);
-        if (!byName?.collectorNumber) continue;
+        // Scryfall's fuzzy match returns *some* card even for garbled text (another line, the
+        // table behind the card): only a card whose name really is the one read counts.
+        if (!byName?.collectorNumber || !nameMatches(byName, name)) continue;
         const card = (await printing(set, byName.collectorNumber, language)) ?? byName;
         return { kind: 'card', card, via: 'code', language, foil, confirm: true };
       }
@@ -165,7 +176,7 @@ async function identifyMagic(lines: OcrLine[], name: string): Promise<ScanResult
   // A token's name is just its creature type: by name it would match a real card.
   if (name && extra !== 'token') {
     const card = await scryfallFuzzyName(extra === 'emblem' ? `${name} Emblem` : name);
-    if (card) return { kind: 'card', card, via: 'name', confirm: true };
+    if (card && nameMatches(card, name)) return { kind: 'card', card, via: 'name', confirm: true };
   }
   return { kind: 'query', query: name };
 }

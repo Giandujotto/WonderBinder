@@ -26,8 +26,14 @@ const SCAN_HINTS = {
  * keeps looking for the code for this many reads before it settles for the name.
  */
 const NAME_ONLY_READS = 4;
-/** Reads with no card before the same card counts as a new copy: one blurry frame is not enough. */
-const EMPTY_READS_TO_REARM = 2;
+/**
+ * A card counts as a new copy only after the frame was empty for this many reads and this long:
+ * the video gives several reads a second, and blurry frames come and go while the card stays put.
+ */
+const EMPTY_READS_TO_REARM = 3;
+const EMPTY_MS_TO_REARM = 1200;
+/** The OCR hands back its last result until a newer frame is done: the same text again is no new evidence. */
+const SAME_TEXT_MS = 1000;
 
 const CODE_PLACE = {
   magic: 'il codice in basso a sinistra',
@@ -80,6 +86,13 @@ export default function CameraScreen() {
   const pendingCount = useRef(0);
   /** Reads in a row with no card: once the card has left the frame, showing it again adds a copy. */
   const emptyReads = useRef(0);
+  /** When a card was last read in the frame. */
+  const lastCardAt = useRef(0);
+  /**
+   * Every card counted while the card stayed in the frame. A misread (another card for a moment)
+   * and then the right card again must not add copies of either.
+   */
+  const presentKeys = useRef(new Set<string>());
   const mounted = useRef(true);
 
   useEffect(() => {
@@ -97,19 +110,24 @@ export default function CameraScreen() {
       pendingRead.current = '';
       pendingCount.current = 0;
       emptyReads.current += 1;
-      if (emptyReads.current >= EMPTY_READS_TO_REARM) lastKey.current = '';
+      if (emptyReads.current >= EMPTY_READS_TO_REARM && Date.now() - lastCardAt.current >= EMPTY_MS_TO_REARM) {
+        lastKey.current = '';
+        presentKeys.current.clear();
+      }
       return 'nothing' as const;
     }
     emptyReads.current = 0;
+    lastCardAt.current = Date.now();
     // The language printed in the code is part of the copy: an IT and an EN copy are two entries.
     const language = result.language ?? result.card.language;
     // Foil and non-foil copies are two entries too.
     const foil = result.foil === true;
     const key = `${result.card.externalId}:${language ?? ''}${foil ? ':foil' : ''}`;
     // Already counted and still in front of the camera: nothing to check again.
-    if (key === lastKey.current) return 'same' as const;
+    if (key === lastKey.current || presentKeys.current.has(key)) return 'same' as const;
     const nameOnly = result.via === 'name' && game.id !== 'pokemon';
-    const needed = nameOnly ? NAME_ONLY_READS : result.confirm ? 2 : 1;
+    // A different card while one is still in the frame is more likely a misread than a swap.
+    const needed = Math.max(nameOnly ? NAME_ONLY_READS : result.confirm ? 2 : 1, presentKeys.current.size > 0 ? 2 : 1);
     pendingCount.current = pendingRead.current === key ? pendingCount.current + 1 : 1;
     pendingRead.current = key;
     if (pendingCount.current < needed) return nameOnly ? ('looking-for-code' as const) : ('checking' as const);
@@ -128,11 +146,13 @@ export default function CameraScreen() {
           : cardsRef.current.map((item) => (item === byName ? { ...item, key, card: result.card, via: 'code', foil, ...(language ? { language } : {}) } : item)),
       );
       lastKey.current = key;
+      presentKeys.current.add(key);
       if (mounted.current) setStatus({ kind: 'found', text: `Ristampa trovata: ${name}${detail ? ` (${detail})` : ''}` });
       return 'found' as const;
     }
 
     lastKey.current = key;
+    presentKeys.current.add(key);
     const existing = cardsRef.current.find((item) => item.key === key);
     if (existing) {
       // Back in front of the camera after leaving it: another copy.
@@ -149,8 +169,13 @@ export default function CameraScreen() {
 
   /** One text at a time: while a card is being identified, newer texts are skipped. */
   const busy = useRef(false);
+  const lastText = useRef({ text: '', at: 0 });
   const onLines = useCallback((lines: OcrLine[]) => {
     if (busy.current || !runningRef.current || !mounted.current) return;
+    const text = lines.map((line) => line.text).join('\n');
+    const now = Date.now();
+    if (text === lastText.current.text && now - lastText.current.at < SAME_TEXT_MS) return;
+    lastText.current = { text, at: now };
     busy.current = true;
     void (async () => {
       try {

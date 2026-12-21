@@ -9,7 +9,7 @@ import { colors, radius, type } from '../theme';
 
 const SOURCES = [
   { game: 'Magic', source: 'Scryfall', note: 'nomi italiani e inglesi, aggiornato' },
-  { game: 'Yu-Gi-Oh!', source: 'Indice notturno + YGOPRODeck', note: 'nomi italiani e inglesi, ricerca offline' },
+  { game: 'Yu-Gi-Oh!', source: 'Indice mensile + YGOPRODeck', note: 'nomi italiani e inglesi, ricerca offline' },
   { game: 'Pokémon', source: 'TCGdex', note: 'nomi italiani e inglesi, aggiornato' },
   { game: 'One Piece', source: 'OPTCG API', note: 'solo inglese (non esiste edizione italiana)' },
 ];

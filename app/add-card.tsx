@@ -8,9 +8,10 @@ import { notify } from '../src/dialogs';
 import { addOrMergeCard, CONDITIONS, GAMES, getCard, getGame, languagesFor, updateCard, type BinderCard, type GameId, type NewCard } from '../src/db/cards';
 import { useCatalogProviders } from '../src/catalog';
 import { getCardmarketPrices, type MarketPrice } from '../src/catalog/cardmarket';
-import { bestPrinting, catalogFields, catalogImage, sameNumber, storedCatalogCard } from '../src/catalog/save';
+import { bestPrinting, catalogFields, catalogImage, storedCatalogCard } from '../src/catalog/save';
 import type { CatalogCard, CatalogPrinting } from '../src/catalog/types';
-import { promoVersions, regularVersion } from '../src/catalog/promos';
+import { onlyFoil, printingInLanguage, versionKeyOf, versionsOf } from '../src/catalog/versions';
+import { promoVersions, regularVersion, foldedPromoSets } from '../src/catalog/promos';
 import { CardArt, Chip, IconButton, ScreenHeader, SectionLabel } from '../src/components/ui';
 import { Dropdown } from '../src/components/Dropdown';
 import { groupLabel } from '../src/components/Groups';
@@ -157,16 +158,31 @@ export default function AddCardScreen() {
     // eslint-disable-next-line react-hooks/exhaustive-deps -- game changes together with provider.
   }, [selected, provider]);
 
+  /** Promo sets reached from the promo choice of their main set: not listed as sets. */
+  const foldedSets = useMemo(() => foldedPromoSets(printings), [printings]);
   const setOptions = useMemo(() => {
     const options = new Map<string, CatalogPrinting>();
-    for (const printing of printings) if (!options.has(setKeyOf(printing))) options.set(setKeyOf(printing), printing);
+    for (const printing of printings) {
+      if (foldedSets.has(printing.setCode?.toUpperCase() ?? '')) continue;
+      if (!options.has(setKeyOf(printing))) options.set(setKeyOf(printing), printing);
+    }
     return [...options.entries()].map(([key, printing]) => ({ key, printing }));
-  }, [printings]);
+  }, [printings, foldedSets]);
   const printingsInSet = useMemo(() => printings.filter((p) => setKeyOf(p) === selectedSetKey), [printings, selectedSetKey]);
   const printing = printingsInSet.find((p) => p.externalId === selectedPrintingId) ?? printingsInSet[0];
+  /** Versions of the card in the set (number, rarity, artwork): the language is chosen apart. */
+  const versions = useMemo(() => versionsOf(printingsInSet), [printingsInSet]);
+  const version = versions.find((item) => item.key === (printing ? versionKeyOf(printing) : '')) ?? versions[0];
+
+  // A printing made in one finish only (prerelease promos are foil) decides the copy's finish.
+  const forcedFoil = game === 'magic' && selected ? onlyFoil(printing) : null;
+  const copyFoil = forcedFoil ?? foil;
 
   const promos = useMemo(() => promoVersions(printings, printing), [printings, printing]);
   const regular = useMemo(() => regularVersion(printings, printing, language), [printings, printing, language]);
+  /** A stamped promo shows its main set, with the promo chosen below. */
+  const foldedPromo = Boolean(printing && regular && foldedSets.has(printing.setCode?.toUpperCase() ?? ''));
+  const shownSet = foldedPromo ? regular : printing;
   /** A stamped promo, or back to the set card: the language chosen for the copy stays. */
   const chooseVersion = (next: CatalogPrinting | undefined) => {
     if (!next) return;
@@ -178,16 +194,22 @@ export default function AddCardScreen() {
   /** The user's language choice also picks the catalog printing in that language, when there is one. */
   const chooseLanguage = (id: string) => {
     setLanguage(id);
-    const number = printing?.collectorNumberLabel ?? printing?.collectorNumber;
-    const match = printingsInSet.find((p) => p.language === id && sameNumber(p.collectorNumberLabel ?? p.collectorNumber, number))
-      ?? printingsInSet.find((p) => p.language === id);
+    const match = version?.printings.find((p) => p.language === id);
     if (match) setSelectedPrintingId(match.externalId);
+  };
+
+  /** Another version in the same set, in the language already chosen when it exists. */
+  const chooseCardVersion = (key: string) => {
+    const next = versions.find((item) => item.key === key);
+    const match = next ? printingInLanguage(next.printings, language) : undefined;
+    if (match) setSelectedPrintingId(match.externalId);
+    setOpenMenu(null);
   };
 
   /** A new set keeps the chosen language when the set has a printing in it. */
   const chooseSet = (key: string) => {
     const inSet = printings.filter((p) => setKeyOf(p) === key);
-    const match = inSet.find((p) => p.language === language) ?? inSet[0];
+    const match = printingInLanguage(inSet, language);
     setSelectedSetKey(key);
     setSelectedPrintingId(match?.externalId ?? '');
     setOpenMenu(null);
@@ -264,7 +286,7 @@ export default function AddCardScreen() {
       const fields: Partial<NewCard> = chosen
         ? catalogFields(game, provider, chosen)
         : { name: name.trim(), setName: manualSet.trim() || null, collectorNumber: collectorNumber.trim() || null };
-      const copy = { quantity, condition, foil: game !== 'yugioh' && foil, language: language ?? fields.language ?? null };
+      const copy = { quantity, condition, foil: game !== 'yugioh' && copyFoil, language: language ?? fields.language ?? null };
 
       // Download the image only for a new printing (or an image that was never saved on the device).
       const samePrinting = Boolean(existing && chosen
@@ -418,15 +440,15 @@ export default function AddCardScreen() {
                 <>
                   <Text style={[styles.fieldLabel, styles.fieldSpacing]}>Set</Text>
                   <Dropdown
-                    value={printing?.setName ?? 'Seleziona un set'}
-                    meta={printing?.setReleasedAt?.slice(0, 4)}
+                    value={shownSet?.setName ?? 'Seleziona un set'}
+                    meta={shownSet?.setReleasedAt?.slice(0, 4)}
                     open={openMenu === 'set'}
                     onToggle={() => setOpenMenu(openMenu === 'set' ? null : 'set')}
                     options={setOptions.map(({ key, printing: option }) => ({
                       key,
                       label: option.setName ?? 'Set sconosciuto',
                       meta: option.setReleasedAt?.slice(0, 4),
-                      active: key === selectedSetKey,
+                      active: key === (shownSet ? setKeyOf(shownSet) : selectedSetKey),
                       onPress: () => chooseSet(key),
                     }))}
                   />
@@ -452,27 +474,23 @@ export default function AddCardScreen() {
                       </View>
                     </>
                   )}
-                  {printingsInSet.length > 1 ? (
+                  {foldedPromo ? null : versions.length > 1 ? (
                     <>
                       <Text style={[styles.fieldLabel, styles.fieldSpacing]}>Versione</Text>
                       <Dropdown
-                        value={`${numberLabel(printing)}${printing?.finishLabel ? ` · ${printing.finishLabel}` : ''}`}
+                        value={version?.label ?? 'Seleziona una versione'}
                         open={openMenu === 'printing'}
                         onToggle={() => setOpenMenu(openMenu === 'printing' ? null : 'printing')}
-                        options={printingsInSet.map((option) => ({
-                          key: option.externalId,
-                          label: `${numberLabel(option)}${option.finishLabel ? ` · ${option.finishLabel}` : ''}`,
-                          active: option.externalId === printing?.externalId,
-                          onPress: () => {
-                            setSelectedPrintingId(option.externalId);
-                            if (option.language) setLanguage(option.language);
-                            setOpenMenu(null);
-                          },
+                        options={versions.map((option) => ({
+                          key: option.key,
+                          label: option.label,
+                          active: option.key === version?.key,
+                          onPress: () => chooseCardVersion(option.key),
                         }))}
                       />
                     </>
                   ) : (
-                    <Text style={styles.hint}>Numero: {numberLabel(printing)}</Text>
+                    <Text style={styles.hint}>{version?.label ?? `Numero: ${numberLabel(printing)}`}</Text>
                   )}
                 </>
               )}
@@ -533,9 +551,10 @@ export default function AddCardScreen() {
               <>
                 <Text style={[styles.fieldLabel, styles.fieldSpacing]}>Finitura</Text>
                 <View style={styles.conditions}>
-                  <Chip label="Normale" active={!foil} color={currentGame.color} onPress={() => setFoil(false)} />
-                  <Chip label={game === 'pokemon' ? 'Holo / Reverse' : 'Foil'} active={foil} color={currentGame.color} onPress={() => setFoil(true)} />
+                  <Chip label="Normale" active={!copyFoil} color={currentGame.color} onPress={() => setFoil(false)} />
+                  <Chip label={game === 'pokemon' ? 'Holo / Reverse' : 'Foil'} active={copyFoil} color={currentGame.color} onPress={() => setFoil(true)} />
                 </View>
+                {forcedFoil !== null ? <Text style={styles.hint}>{forcedFoil ? 'Questa versione esiste solo foil.' : 'Questa versione esiste solo non foil.'}</Text> : null}
               </>
             ) : null}
           </View>

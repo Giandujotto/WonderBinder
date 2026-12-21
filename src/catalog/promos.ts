@@ -35,3 +35,21 @@ export function regularVersion(printings: CatalogPrinting[], current: CatalogPri
   const candidates = printings.filter((p) => p.setCode?.toUpperCase() === set && baseNumber(p) === number && !isPromo(p));
   return candidates.find((p) => p.language === language) ?? candidates.find((p) => p.language === 'en') ?? candidates[0];
 }
+
+/**
+ * Promo sets ("PNEO") whose printings are all stamped promos of a card in their main set ("NEO"):
+ * they are reached from the promo choice of the main set, not listed as sets of their own.
+ */
+export function foldedPromoSets(printings: CatalogPrinting[]) {
+  const regular = new Set(printings.filter((p) => !isPromo(p)).map((p) => `${p.setCode?.toUpperCase()}|${baseNumber(p)}`));
+  const folded = new Set<string>();
+  const kept = new Set<string>();
+  for (const p of printings) {
+    const code = p.setCode?.toUpperCase();
+    if (!code?.startsWith('P')) continue;
+    if (isPromo(p) && regular.has(`${code.slice(1)}|${baseNumber(p)}`)) folded.add(code);
+    else kept.add(code);
+  }
+  for (const code of kept) folded.delete(code);
+  return folded;
+}
