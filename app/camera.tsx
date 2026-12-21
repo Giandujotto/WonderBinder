@@ -1,15 +1,15 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { CameraView, useCameraPermissions } from 'expo-camera';
 import { router, useLocalSearchParams } from 'expo-router';
 import { useSQLiteContext } from 'expo-sqlite';
-import { File } from 'expo-file-system';
+import * as Haptics from 'expo-haptics';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { ActivityIndicator, Platform, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { notify } from '../src/dialogs';
 import { getGame } from '../src/db/cards';
 import { CardArt } from '../src/components/ui';
 import { normalizeText } from '../src/catalog/cache';
-import { readCardText } from '../src/scanner/ocr';
+import type { OcrLine } from '../src/scanner/ocr';
+import { LiveScanner, useScannerPermission, ZOOM_FACTORS } from '../src/scanner/LiveScanner';
 import { identifyCard } from '../src/scanner/identify';
 import { clearScannedCards, peekScannedCards, setScannedCards, type ScannedCard } from '../src/scanner/session';
 import { colors, radius } from '../src/theme';
@@ -21,8 +21,6 @@ const SCAN_HINTS = {
   pokemon: 'Leggo il nome in alto: tieni la carta dritta e ben illuminata.',
 } as const;
 
-/** Pause between two reads, so the phone stays responsive and the catalogs are not flooded. */
-const READ_PAUSE = 350;
 /**
  * Where the game prints a code, a card read only by its name has no certain printing: the scanner
  * keeps looking for the code for this many reads before it settles for the name.
@@ -38,6 +36,16 @@ const CODE_PLACE = {
   pokemon: 'il nome',
 } as const;
 
+const ZOOM_LABELS = ['Zoom', 'Zoom ×1.5', 'Zoom ×2'] as const;
+
+/** A short vibration for every card found, so the cards can be passed without watching the screen. */
+function vibrateFound() {
+  const done = Platform.OS === 'android'
+    ? Haptics.performAndroidHapticsAsync(Haptics.AndroidHaptics.Confirm)
+    : Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
+  void done.catch(() => undefined);
+}
+
 type Status = { kind: 'idle' | 'reading' | 'found' | 'again'; text: string };
 
 /** The same card whatever its printing, to swap a read by name for the exact printing. */
@@ -48,9 +56,10 @@ export default function CameraScreen() {
   const params = useLocalSearchParams<{ game?: string }>();
   const db = useSQLiteContext();
   const game = getGame(params.game);
-  const cameraRef = useRef<CameraView>(null);
-  const [permission, requestPermission] = useCameraPermissions();
+  const permission = useScannerPermission();
   const [cameraReady, setCameraReady] = useState(false);
+  const [torch, setTorch] = useState(false);
+  const [zoomStep, setZoomStep] = useState(0);
   const [running, setRunning] = useState(true);
   // Coming back from the review keeps the cards already found.
   const [initialCards] = useState<ScannedCard[]>(() => {
@@ -82,17 +91,7 @@ export default function CameraScreen() {
     setCards(next);
   };
 
-  const readOnce = useCallback(async () => {
-    const camera = cameraRef.current;
-    if (!camera) return 'skip' as const;
-    const picture = await camera.takePictureAsync({ quality: 0.7, shutterSound: false });
-    if (!picture?.uri) return 'skip' as const;
-    // The photo is only read, never kept: the binder uses the catalog image.
-    const lines = await readCardText(picture.uri);
-    if (Platform.OS !== 'web') {
-      try { new File(picture.uri).delete(); } catch { /* temporary file, the OS clears it anyway */ }
-    }
-    if (!lines) return 'unavailable' as const;
+  const readLines = useCallback(async (lines: OcrLine[]) => {
     const result = await identifyCard(db, game.id, lines);
     if (result.kind !== 'card') {
       pendingRead.current = '';
@@ -148,38 +147,35 @@ export default function CameraScreen() {
     return 'found' as const;
   }, [db, game.id]);
 
-  // Continuous reading: one photo after the other until the user pauses or finishes.
-  useEffect(() => {
-    mounted.current = true;
-    if (!cameraReady || !running) return;
-    let cancelled = false;
+  /** One text at a time: while a card is being identified, newer texts are skipped. */
+  const busy = useRef(false);
+  const onLines = useCallback((lines: OcrLine[]) => {
+    if (busy.current || !runningRef.current || !mounted.current) return;
+    busy.current = true;
     void (async () => {
-      while (!cancelled && runningRef.current && mounted.current) {
-        try {
-          const outcome = await readOnce();
-          if (outcome === 'unavailable') {
-            setRunning(false);
-            notify('Riconoscimento non disponibile', 'Il riconoscimento delle carte funziona nell’app installata, non in Expo Go o nel browser. Cerca la carta per nome.');
-            return;
-          }
-          if (outcome === 'checking' && mounted.current) {
-            setStatus({ kind: 'reading', text: 'Verifico… tieni ferma la carta' });
-          }
-          if (outcome === 'looking-for-code' && mounted.current) {
-            setStatus({ kind: 'reading', text: `Cerco ${CODE_PLACE[game.id]}…` });
-          }
-          if (outcome === 'nothing' && mounted.current) {
-            setStatus((current) => (current.kind === 'reading' ? current : { kind: 'reading', text: 'Cerco una carta…' }));
-          }
-        } catch (error) {
-          console.warn('Scanner read failed', error);
-        }
-        await new Promise((resolve) => setTimeout(resolve, READ_PAUSE));
+      try {
+        const outcome = await readLines(lines);
+        if (!mounted.current || !runningRef.current) return;
+        if (outcome === 'found') vibrateFound();
+        if (outcome === 'checking') setStatus({ kind: 'reading', text: 'Verifico… tieni ferma la carta' });
+        if (outcome === 'looking-for-code') setStatus({ kind: 'reading', text: `Cerco ${CODE_PLACE[game.id]}…` });
+        if (outcome === 'nothing') setStatus((current) => (current.kind === 'reading' ? current : { kind: 'reading', text: 'Cerco una carta…' }));
+      } catch (error) {
+        console.warn('Scanner read failed', error);
+      } finally {
+        busy.current = false;
       }
     })();
-    return () => { cancelled = true; };
-  }, [cameraReady, running, readOnce, game.id]);
+  }, [readLines, game.id]);
 
+  const onUnavailable = useCallback(() => {
+    setRunning(false);
+    notify('Riconoscimento non disponibile', 'Il riconoscimento delle carte funziona nell’app installata sul telefono, non nel browser. Cerca la carta per nome.');
+  }, []);
+
+  useEffect(() => {
+    mounted.current = true;
+  }, []);
   useEffect(() => () => { mounted.current = false; runningRef.current = false; }, []);
 
   const changeQuantity = (key: string, delta: number) => {
@@ -201,10 +197,6 @@ export default function CameraScreen() {
     router.replace({ pathname: '/scan-review', params: { game: game.id } });
   };
 
-  if (!permission) {
-    return <View style={styles.loading}><Text style={styles.loadingText}>Avvio fotocamera…</Text></View>;
-  }
-
   if (!permission.granted) {
     return (
       <SafeAreaView style={styles.permissionScreen}>
@@ -212,8 +204,8 @@ export default function CameraScreen() {
         <View style={styles.permissionContent}>
           <Text style={styles.permissionIcon}>⌾</Text>
           <Text style={styles.permissionTitle}>Scansione continua</Text>
-          <Text style={styles.permissionDescription}>Consenti a WonderBinder di usare la fotocamera: riconosce le carte che inquadri, una dopo l’altra. Le foto non vengono salvate.</Text>
-          <Pressable onPress={requestPermission} style={styles.permissionButton}><Text style={styles.permissionButtonText}>Consenti fotocamera</Text></Pressable>
+          <Text style={styles.permissionDescription}>Consenti a WonderBinder di usare la fotocamera: riconosce le carte che inquadri, una dopo l’altra. Il riconoscimento avviene sul telefono e nessuna foto viene salvata.</Text>
+          <Pressable onPress={() => void permission.request()} style={styles.permissionButton}><Text style={styles.permissionButtonText}>Consenti fotocamera</Text></Pressable>
         </View>
       </SafeAreaView>
     );
@@ -223,14 +215,38 @@ export default function CameraScreen() {
 
   return (
     <View style={styles.screen}>
-      {/* animateShutter off: otherwise every read of the continuous scan flashes the preview. */}
-      <CameraView ref={cameraRef} style={StyleSheet.absoluteFill} facing="back" animateShutter={false} onCameraReady={() => setCameraReady(true)} />
+      <LiveScanner
+        active={running}
+        torch={torch}
+        zoomStep={zoomStep}
+        onLines={onLines}
+        onReady={() => setCameraReady(true)}
+        onUnavailable={onUnavailable}
+      />
       <SafeAreaView style={styles.overlay} edges={['top', 'bottom']}>
-        <View style={styles.header}>
-          <Pressable onPress={() => router.back()} style={styles.closeButton} accessibilityLabel="Chiudi lo scanner"><Text style={styles.closeText}>×</Text></Pressable>
-          <View style={styles.headerText}>
-            <Text style={[styles.headerEyebrow, { color: game.color }]}>SCANNER · {game.label.toUpperCase()}</Text>
-            <Text style={styles.headerTitle}>{running ? 'Passa le carte una alla volta' : 'Scansione in pausa'}</Text>
+        <View>
+          <View style={styles.header}>
+            <Pressable onPress={() => router.back()} style={styles.closeButton} accessibilityLabel="Chiudi lo scanner"><Text style={styles.closeText}>×</Text></Pressable>
+            <View style={styles.headerText}>
+              <Text style={[styles.headerEyebrow, { color: game.color }]}>SCANNER · {game.label.toUpperCase()}</Text>
+              <Text style={styles.headerTitle}>{running ? 'Passa le carte una alla volta' : 'Scansione in pausa'}</Text>
+            </View>
+          </View>
+          <View style={styles.tools}>
+            <Pressable
+              onPress={() => setTorch(!torch)}
+              style={({ pressed }) => [styles.toolButton, torch && { borderColor: game.color }, pressed && styles.pressed]}
+              accessibilityLabel={torch ? 'Spegni la torcia' : 'Accendi la torcia'}
+            >
+              <Text style={[styles.toolText, torch && { color: game.color }]}>{torch ? 'Torcia accesa' : 'Torcia'}</Text>
+            </Pressable>
+            <Pressable
+              onPress={() => setZoomStep((zoomStep + 1) % ZOOM_FACTORS.length)}
+              style={({ pressed }) => [styles.toolButton, zoomStep > 0 && { borderColor: game.color }, pressed && styles.pressed]}
+              accessibilityLabel="Cambia lo zoom"
+            >
+              <Text style={[styles.toolText, zoomStep > 0 && { color: game.color }]}>{ZOOM_LABELS[zoomStep]}</Text>
+            </Pressable>
           </View>
         </View>
 
@@ -276,7 +292,7 @@ export default function CameraScreen() {
               <Text style={styles.finishText}>{cards.length ? `Fine · rivedi ${cards.length}` : 'Chiudi'}</Text>
             </Pressable>
           </View>
-          <Text style={styles.recognitionNote}>Le foto servono solo a riconoscere le carte e non vengono salvate.</Text>
+          <Text style={styles.recognitionNote}>Il riconoscimento avviene sul telefono: nessuna foto viene scattata o salvata.</Text>
         </View>
       </SafeAreaView>
     </View>
@@ -287,14 +303,15 @@ const styles = StyleSheet.create({
   screen: { flex: 1, backgroundColor: colors.background },
   overlay: { flex: 1, justifyContent: 'space-between' },
   pressed: { opacity: 0.75 },
-  loading: { flex: 1, backgroundColor: colors.background, justifyContent: 'center', alignItems: 'center' },
-  loadingText: { color: colors.text, fontSize: 14 },
   header: { flexDirection: 'row', alignItems: 'center', paddingHorizontal: 20, paddingTop: 8 },
   closeButton: { width: 42, height: 42, borderRadius: 14, backgroundColor: '#101510E8', borderWidth: 1, borderColor: '#FFFFFF33', alignItems: 'center', justifyContent: 'center' },
   closeText: { color: '#F3F4EF', fontSize: 26, lineHeight: 29, marginTop: -3 },
   headerText: { flex: 1, marginLeft: 12, backgroundColor: '#14151AB0', paddingHorizontal: 10, paddingVertical: 6, borderRadius: 10 },
   headerEyebrow: { fontSize: 11, letterSpacing: 1.7, fontWeight: '800' },
   headerTitle: { color: colors.text, fontSize: 17, fontWeight: '800', marginTop: 2 },
+  tools: { flexDirection: 'row', justifyContent: 'center', gap: 10, marginTop: 10 },
+  toolButton: { paddingHorizontal: 14, paddingVertical: 8, borderRadius: 999, backgroundColor: '#14151AE0', borderWidth: 1, borderColor: '#FFFFFF33' },
+  toolText: { color: colors.text, fontSize: 13, fontWeight: '800' },
   frameArea: { alignItems: 'center' },
   scanFrame: { width: 230, height: 322, borderRadius: 20, borderWidth: 1, backgroundColor: '#FFFFFF05' },
   corner: { position: 'absolute', width: 27, height: 27, borderWidth: 3 },

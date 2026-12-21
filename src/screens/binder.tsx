@@ -1,15 +1,15 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { router, useFocusEffect, useLocalSearchParams } from 'expo-router';
 import { useSQLiteContext } from 'expo-sqlite';
 import { SafeAreaView } from 'react-native-safe-area-context';
-import { BackHandler, FlatList, Pressable, ScrollView, StyleSheet, Text, TextInput, useWindowDimensions, View } from 'react-native';
-import { BinderCard, getGame, listCards, removeCard, removeCards, setCardImage, setCardQuantity, type Game } from '../db/cards';
+import { BackHandler, FlatList, Pressable, StyleSheet, Text, TextInput, useWindowDimensions, View } from 'react-native';
+import { BinderCard, getGame, listCards, removeCard, removeCards, setCardQuantity } from '../db/cards';
 import Storage from 'expo-sqlite/kv-store';
-import { getCardTraderPrices, getCardTraderToken, type PriceMatch } from '../catalog/cardtrader';
-import { getCardmarketPrices, type MarketPrice } from '../catalog/cardmarket';
 import { normalizeText } from '../catalog/cache';
-import { CardArt, Chip, IconButton, ScreenHeader } from '../components/ui';
-import { Dropdown } from '../components/Dropdown';
+import { Chip, IconButton, ScreenHeader } from '../components/ui';
+import { EmptyBinder, GridCard, ListCard, type ShownCard } from '../components/binder/BinderCards';
+import { FilterMenu, FilterRow } from '../components/binder/BinderFilters';
+import { shownPrice, useBinderPrices, type PriceSource, type ShownPrice } from './binderPrices';
 import { GroupCardPicker } from '../components/GroupCardPicker';
 import { AddToGroupPanel, GroupBar, groupLabel, SectionBar } from '../components/Groups';
 import {
@@ -32,8 +32,6 @@ const ONEPIECE_COLORS: Record<string, string> = {
 
 const SUBTYPE_LABEL: Record<string, string> = { magic: 'Sottotipo', onepiece: 'Famiglia', yugioh: 'Tipo mostro', pokemon: 'Stadio' };
 
-type PriceSource = 'cardmarket' | 'cardtrader';
-
 type SortMode = 'recent' | 'name' | 'price' | 'set' | 'number';
 const SORT_KEY = 'settings:binderSort';
 const SORTS: { id: SortMode; label: string }[] = [
@@ -49,20 +47,6 @@ const naturalCompare = (a: string | null | undefined, b: string | null | undefin
   return a.localeCompare(b, 'it', { numeric: true, sensitivity: 'base' });
 };
 const PRICE_SOURCE_KEY = 'settings:priceSource';
-
-/** The price shown for a card, from the chosen source. */
-type ShownPrice = { price: number | null; approximate: boolean; note: string };
-
-function shownPrice(source: PriceSource, card: BinderCard, cardmarket: Record<number, MarketPrice> | null, cardtrader: Record<number, PriceMatch | null> | null): ShownPrice | undefined {
-  if (source === 'cardtrader') {
-    if (!cardtrader) return undefined;
-    const match = cardtrader[card.id];
-    return match ? { price: match.price, approximate: !match.exact, note: match.differences.join(' · ') } : { price: null, approximate: false, note: '' };
-  }
-  if (!cardmarket) return undefined;
-  const market = cardmarket[card.id];
-  return { price: market?.price ?? null, approximate: Boolean(market?.note), note: market?.note ?? '' };
-}
 
 export default function BinderScreen() {
   const db = useSQLiteContext();
@@ -87,9 +71,6 @@ export default function BinderScreen() {
   const [cardType, setCardType] = useState('all');
   const [family, setFamily] = useState('all');
   const [openFilter, setOpenFilter] = useState<'set' | 'type' | 'subtype' | null>(null);
-  const [prices, setPrices] = useState<Record<number, PriceMatch | null> | null>(null);
-  const [marketPrices, setMarketPrices] = useState<Record<number, MarketPrice> | null>(null);
-  const [hasCardTrader, setHasCardTrader] = useState(false);
   const [priceSource, setPriceSource] = useState<PriceSource>('cardmarket');
   const [sort, setSort] = useState<SortMode>('recent');
   const [showSort, setShowSort] = useState(false);
@@ -233,40 +214,13 @@ export default function BinderScreen() {
     });
   }, [cards, query, rarity, expansion, color, cardType, family, detailsOf]);
 
-  // Prices only when a CardTrader token is configured, and only when the set of cards changes.
-  const priceKey = allCards.map((card) => `${card.id}:${card.externalId}:${card.setName}:${card.collectorNumber}:${card.language}:${card.condition}:${card.foil}`).join('|');
-  useEffect(() => {
-    let active = true;
-    void (async () => {
-      if (!allCards.length) {
-        if (active) { setPrices(null); setMarketPrices(null); }
-        return;
-      }
-      void getCardmarketPrices(allCards).then((found) => { if (active) setMarketPrices(found); }).catch(() => undefined);
-      const token = await getCardTraderToken().catch(() => null);
-      if (active) setHasCardTrader(Boolean(token));
-      if (!token) {
-        if (active) setPrices(null);
-        return;
-      }
-      const found = await getCardTraderPrices(allCards).catch(() => null);
-      if (!active) return;
-      setPrices(found?.prices ?? null);
-      // Yu-Gi-Oh!: CardTrader's picture of the exact version (alternate artworks) replaces the usual one.
-      const changed = Object.entries(found?.images ?? {})
-        .map(([id, uri]) => ({ id: Number(id), uri }))
-        .filter(({ id, uri }) => allCards.find((card) => card.id === id)?.imageUri !== uri);
-      if (!changed.length) return;
-      for (const { id, uri } of changed) await setCardImage(db, id, uri);
-      if (active) setAllCards((current) => current.map((card) => ({ ...card, imageUri: changed.find((item) => item.id === card.id)?.uri ?? card.imageUri })));
-    })();
-    return () => { active = false; };
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- priceKey captures the relevant card fields.
-  }, [priceKey]);
+  const { prices, marketPrices, hasCardTrader } = useBinderPrices(db, allCards, setAllCards);
 
   const totalCopies = cards.reduce((sum, card) => sum + card.quantity, 0);
   const source: PriceSource = priceSource === 'cardtrader' && hasCardTrader ? 'cardtrader' : 'cardmarket';
-  const priceOf = (card: BinderCard) => shownPrice(source, card, marketPrices, prices);
+  // One price object per card, kept while the prices do not change: the memoized tiles stay as they are.
+  const priceMap = useMemo(() => new Map<number, ShownPrice | undefined>(cards.map((card) => [card.id, shownPrice(source, card, marketPrices, prices)])), [cards, source, marketPrices, prices]);
+  const priceOf = useCallback((card: BinderCard) => priceMap.get(card.id), [priceMap]);
   const loadedPrices = source === 'cardtrader' ? prices : marketPrices;
   // No total when no card has a price (e.g. One Piece on Cardmarket).
   const totalValue = loadedPrices && cards.some((card) => priceOf(card)?.price != null)
@@ -276,7 +230,7 @@ export default function BinderScreen() {
   const approximatePrices = loadedPrices ? cards.some((card) => priceOf(card)?.approximate) : false;
   const sourceLabel = source === 'cardtrader' ? 'CardTrader' : 'Cardmarket';
 
-  const sorted = (() => {
+  const sorted = useMemo(() => {
     if (sort === 'recent') return filtered;
     const list = [...filtered];
     if (sort === 'name') list.sort((a, b) => naturalCompare(a.name, b.name));
@@ -287,16 +241,16 @@ export default function BinderScreen() {
       list.sort((a, b) => (priceOf(b)?.price ?? -1) - (priceOf(a)?.price ?? -1) || naturalCompare(a.name, b.name));
     }
     return list;
-  })();
+  }, [filtered, sort, priceOf]);
 
   const resetFilters = () => { setRarity('all'); setExpansion('all'); setColor('all'); setCardType('all'); setFamily('all'); setOpenFilter(null); };
 
-  const toggleSelected = (card: BinderCard) => setSelection((current) => {
+  const toggleSelected = useCallback((card: BinderCard) => setSelection((current) => {
     const next = new Set(current);
     if (next.has(card.id)) next.delete(card.id);
     else next.add(card.id);
     return next;
-  });
+  }), []);
   const clearSelection = () => setSelection(new Set());
   // Android back closes the selection before leaving the binder.
   useEffect(() => {
@@ -307,10 +261,10 @@ export default function BinderScreen() {
     });
     return () => subscription.remove();
   }, [selecting]);
-  const openCard = (card: BinderCard) => {
+  const openCard = useCallback((card: BinderCard) => {
     if (selecting) toggleSelected(card);
     else router.push({ pathname: '/add-card', params: { game: game.id, cardId: String(card.id) } });
-  };
+  }, [selecting, toggleSelected, game.id]);
   const confirmRemove = (card: BinderCard) => {
     if (activeGroup) {
       // Out of the deck or group only: the card stays in the binder.
@@ -344,6 +298,10 @@ export default function BinderScreen() {
     setAllCards((current) => current.map((item) => (item.id === card.id ? { ...item, quantity: item.quantity + delta } : item)));
     await setCardQuantity(db, card.id, card.quantity + delta);
   };
+  // The list rows get one function that always calls the latest changeQuantity, so they need not redraw.
+  const changeQuantityRef = useRef(changeQuantity);
+  useEffect(() => { changeQuantityRef.current = changeQuantity; });
+  const onQuantity = useCallback((card: ShownCard, delta: number) => void changeQuantityRef.current(card, delta), []);
   const removeSelected = () => {
     const ids = [...selection];
     if (activeGroup) {
@@ -545,8 +503,8 @@ export default function BinderScreen() {
         showsVerticalScrollIndicator={false}
         ListHeaderComponent={header}
         renderItem={({ item }) => viewMode === 'grid'
-          ? <GridCard card={item} deck={inGroup} game={game} width={tileWidth} price={priceOf(item)} selected={selection.has(item.id)} selecting={selecting} onPress={() => openCard(item)} onLongPress={() => toggleSelected(item)} />
-          : <ListCard card={item} deck={inGroup} game={game} price={priceOf(item)} selected={selection.has(item.id)} selecting={selecting} onPress={() => openCard(item)} onLongPress={() => toggleSelected(item)} onQuantity={(delta) => void changeQuantity(item, delta)} />}
+          ? <GridCard card={item} deck={inGroup} game={game} width={tileWidth} price={priceOf(item)} selected={selection.has(item.id)} selecting={selecting} onPress={openCard} onLongPress={toggleSelected} />
+          : <ListCard card={item} deck={inGroup} game={game} price={priceOf(item)} selected={selection.has(item.id)} selecting={selecting} onPress={openCard} onLongPress={toggleSelected} onQuantity={onQuantity} />}
         ListEmptyComponent={allCards.length === 0 ? <EmptyBinder game={game} /> : activeGroup && cards.length === 0 ? (
           <View style={styles.noResults}>
             <Text style={type.heading}>{activeSection || groupSections.length ? `«${sectionName}» è vuota` : `${groupLabel(activeGroup)} è vuota`}</Text>
@@ -578,137 +536,6 @@ export default function BinderScreen() {
   );
 }
 
-function FilterRow({ label, value, onChange, options, color, hideAll }: { label: string; value: string; onChange: (v: string) => void; options: { value?: string; id?: string; label: string }[]; color: string; hideAll?: boolean }) {
-  if (!options.length) return null;
-  const choices = options.map((option) => ({ value: option.value ?? option.id ?? '', label: option.label }));
-  return (
-    <View style={styles.filterRow}>
-      <Text style={styles.filterLabel}>{label}</Text>
-      <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.filterOptions}>
-        {(hideAll ? choices : [{ value: 'all', label: 'Tutti' }, ...choices]).map((option) => (
-          <Chip key={option.value} label={option.label} active={value === option.value} color={color} onPress={() => onChange(option.value)} />
-        ))}
-      </ScrollView>
-    </View>
-  );
-}
-
-/** A filter with many values (sets, types): a compact menu instead of a row of chips. */
-function FilterMenu({ label, value, values, count, open, onToggle, onChange }: {
-  label: string; value: string; values: string[]; count: (value: string) => number;
-  open: boolean; onToggle: () => void; onChange: (value: string) => void;
-}) {
-  if (!values.length) return null;
-  return (
-    <View style={styles.filterRow}>
-      <Text style={styles.filterLabel}>{label}</Text>
-      <Dropdown
-        value={value === 'all' ? 'Tutti' : value}
-        open={open}
-        onToggle={onToggle}
-        options={[
-          { key: 'all', label: 'Tutti', active: value === 'all', onPress: () => onChange('all') },
-          ...values.map((option) => ({ key: option, label: option, meta: String(count(option)), active: option === value, onPress: () => onChange(option) })),
-        ]}
-      />
-    </View>
-  );
-}
-
-/** "€ 1.20" for an exact match, "≈ € 1.20" when the price refers to a slightly different copy. */
-function priceText(match: ShownPrice | undefined) {
-  if (match === undefined) return null;
-  if (match.price === null) return '€ —';
-  return `${match.approximate ? '≈ ' : ''}€ ${match.price.toFixed(2)}`;
-}
-
-/** A card as shown: in a deck or group, `quantity` is the copies there and `owned` those in the collection. */
-type ShownCard = BinderCard & { owned?: number };
-
-/** Copies a deck still needs, e.g. 4 wanted and 1 owned → 3. */
-const missingOf = (card: ShownCard) => Math.max(0, card.quantity - (card.owned ?? card.quantity));
-
-type CardProps = { card: ShownCard; deck: boolean; game: Game; price: ShownPrice | undefined; selected: boolean; selecting: boolean; onPress: () => void; onLongPress: () => void };
-
-function SelectMark({ selected, color }: { selected: boolean; color: string }) {
-  return (
-    <View style={[styles.selectMark, selected && { backgroundColor: color, borderColor: color }]}>
-      {selected ? <Text style={styles.selectCheck}>✓</Text> : null}
-    </View>
-  );
-}
-
-function GridCard({ card, deck, game, width, price, selected, selecting, onPress, onLongPress }: CardProps & { width: number }) {
-  const priceLabel = priceText(price);
-  return (
-    <Pressable onPress={onPress} onLongPress={onLongPress} delayLongPress={400} style={({ pressed }) => [styles.gridCard, { width }, pressed && styles.pressed]} accessibilityLabel={`${card.name}, ${card.quantity} copie`} accessibilityState={{ selected }}>
-      <View>
-        <CardArt uri={card.imageUri} game={game} width={width} style={selecting && !selected ? styles.dimmed : undefined} />
-        {deck ? (
-          <View style={[styles.qtyBadge, missingOf(card) > 0 && styles.qtyMissing]}><Text style={styles.qtyText}>{Math.min(card.owned ?? card.quantity, card.quantity)}/{card.quantity}</Text></View>
-        ) : card.quantity > 1 && <View style={styles.qtyBadge}><Text style={styles.qtyText}>×{card.quantity}</Text></View>}
-        {selecting && <View style={styles.selectCorner}><SelectMark selected={selected} color={game.color} /></View>}
-      </View>
-      <Text style={styles.gridName} numberOfLines={1}>{card.name}</Text>
-      <Text style={styles.gridMeta} numberOfLines={1}>{priceLabel ?? card.collectorNumber ?? card.setName ?? ' '}</Text>
-    </Pressable>
-  );
-}
-
-function ListCard({ card, deck, game, price, selected, selecting, onPress, onLongPress, onQuantity }: CardProps & { onQuantity: (delta: number) => void }) {
-  const priceLabel = priceText(price);
-  const altName = card.nameEn && card.nameEn !== card.name ? card.nameEn : null;
-  return (
-    <Pressable onPress={onPress} onLongPress={onLongPress} delayLongPress={400} style={({ pressed }) => [styles.listCard, selected && { borderColor: game.color }, pressed && styles.pressed]} accessibilityState={{ selected }}>
-      {selecting && <SelectMark selected={selected} color={game.color} />}
-      <CardArt uri={card.imageUri} game={game} width={54} />
-      <View style={styles.listCopy}>
-        <Text style={styles.listName} numberOfLines={1}>{card.name}</Text>
-        {altName ? <Text style={styles.listAlt} numberOfLines={1}>{altName}</Text> : null}
-        <Text style={styles.listMeta} numberOfLines={1}>
-          {[card.setName ?? 'Set non indicato', card.collectorNumber, card.language?.toUpperCase()].filter(Boolean).join(' · ')}
-        </Text>
-        <Text style={styles.listMeta} numberOfLines={1}>{[card.rarity, card.condition, card.foil ? 'Foil' : null].filter(Boolean).join(' · ')}</Text>
-        {deck && (
-          <Text style={[styles.listMeta, missingOf(card) > 0 && { color: colors.danger }]} numberOfLines={1}>
-            {missingOf(card) > 0 ? `Ne hai ${card.owned ?? 0} · mancano ${missingOf(card)}` : `Ne hai ${card.owned ?? card.quantity}`}
-          </Text>
-        )}
-      </View>
-      <View style={styles.listSide}>
-        {selecting ? (
-          <Text style={[styles.listQty, { color: game.color }]}>×{card.quantity}</Text>
-        ) : (
-          <View style={styles.stepper}>
-            <Pressable onPress={() => onQuantity(-1)} hitSlop={6} style={({ pressed }) => [styles.stepButton, pressed && styles.pressed]} accessibilityLabel={card.quantity > 1 ? 'Togli una copia' : 'Rimuovi la carta'}>
-              <Text style={styles.stepText}>{card.quantity > 1 ? '−' : '×'}</Text>
-            </Pressable>
-            <Text style={[styles.listQty, { color: game.color }]}>{card.quantity}</Text>
-            <Pressable onPress={() => onQuantity(1)} hitSlop={6} style={({ pressed }) => [styles.stepButton, pressed && styles.pressed]} accessibilityLabel="Aggiungi una copia">
-              <Text style={styles.stepText}>+</Text>
-            </Pressable>
-          </View>
-        )}
-        {priceLabel ? <Text style={styles.listPrice}>{priceLabel}</Text> : null}
-        {price?.note ? <Text style={styles.listPriceNote} numberOfLines={2}>{price.note}</Text> : null}
-      </View>
-    </Pressable>
-  );
-}
-
-function EmptyBinder({ game }: { game: Game }) {
-  return (
-    <View style={styles.empty}>
-      <CardArt uri={null} game={game} width={110} style={styles.emptyArt} />
-      <Text style={[type.heading, styles.centerText]}>Il raccoglitore {game.label} è vuoto</Text>
-      <Text style={[type.body, styles.centerText]}>Cerca una carta per nome, in italiano o in inglese, oppure scattale una foto.</Text>
-      <Pressable style={({ pressed }) => [styles.emptyButton, { backgroundColor: game.color }, pressed && styles.pressed]} onPress={() => router.push({ pathname: '/add-card', params: { game: game.id } })}>
-        <Text style={styles.addButtonText}>＋ Aggiungi la prima carta</Text>
-      </Pressable>
-    </View>
-  );
-}
-
 const styles = StyleSheet.create({
   safeArea: { flex: 1, backgroundColor: colors.background },
   listContent: { paddingHorizontal: 20, paddingBottom: 32, width: '100%', maxWidth: 720, alignSelf: 'center' },
@@ -729,26 +556,6 @@ const styles = StyleSheet.create({
   filterBar: { flexDirection: 'row', alignItems: 'center', gap: 8, marginBottom: 14 },
   resultCount: { ...type.caption, marginLeft: 'auto' },
   filters: { gap: 12, marginBottom: 18, padding: 14, borderRadius: radius.md, backgroundColor: colors.surface, borderWidth: 1, borderColor: colors.border },
-  filterRow: { gap: 8 },
-  filterLabel: { ...type.label },
-  filterOptions: { gap: 8 },
-  gridCard: { marginBottom: 16 },
-  qtyBadge: { position: 'absolute', right: 5, bottom: 5, paddingHorizontal: 6, paddingVertical: 2, borderRadius: 6, backgroundColor: '#000000B0' },
-  qtyText: { color: colors.text, fontSize: 11, fontWeight: '900' },
-  gridName: { color: colors.text, fontSize: 12, fontWeight: '700', marginTop: 6 },
-  gridMeta: { color: colors.muted, fontSize: 11, marginTop: 1 },
-  listCard: { flexDirection: 'row', alignItems: 'center', gap: 12, padding: 10, marginBottom: 8, borderRadius: radius.md, backgroundColor: colors.surface, borderWidth: 1, borderColor: colors.border },
-  listCopy: { flex: 1, minWidth: 0, gap: 2 },
-  listName: { color: colors.text, fontSize: 15, fontWeight: '800' },
-  listAlt: { color: colors.textSecondary, fontSize: 12, fontStyle: 'italic' },
-  listMeta: { color: colors.muted, fontSize: 12 },
-  listSide: { alignItems: 'flex-end', gap: 4 },
-  listQty: { fontSize: 16, fontWeight: '900' },
-  listPriceNote: { color: colors.muted, fontSize: 11, textAlign: 'right', maxWidth: 96, marginTop: 2 },
-  listPrice: { color: colors.textSecondary, fontSize: 12, fontWeight: '700' },
-  empty: { alignItems: 'center', gap: 12, paddingTop: 24, paddingHorizontal: 12 },
-  emptyArt: { transform: [{ rotate: '-5deg' }], marginBottom: 8 },
-  emptyButton: { minHeight: 50, paddingHorizontal: 20, borderRadius: radius.md, alignItems: 'center', justifyContent: 'center', marginTop: 8 },
   noResults: { alignItems: 'center', gap: 10, paddingTop: 30 },
   centerText: { textAlign: 'center' },
   footerHint: { ...type.caption, textAlign: 'center', marginTop: 8 },
@@ -757,14 +564,6 @@ const styles = StyleSheet.create({
   selectionActions: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: 8 },
   selectionCount: { flex: 1, color: colors.text, fontSize: 14, fontWeight: '800' },
   notice: { color: colors.text, fontSize: 13, fontWeight: '700', padding: 10, borderRadius: radius.md, borderWidth: 1, backgroundColor: colors.surface, marginBottom: 14 },
-  qtyMissing: { backgroundColor: '#B8433D' },
   removeButton: { minHeight: 36, paddingHorizontal: 14, borderRadius: 999, backgroundColor: '#E0605A', alignItems: 'center', justifyContent: 'center' },
   removeText: { color: '#1A0B0A', fontSize: 13, fontWeight: '900' },
-  selectMark: { width: 24, height: 24, borderRadius: 12, borderWidth: 2, borderColor: '#FFFFFFAA', backgroundColor: '#00000066', alignItems: 'center', justifyContent: 'center' },
-  selectCheck: { color: colors.accentInk, fontSize: 13, fontWeight: '900' },
-  selectCorner: { position: 'absolute', top: 5, left: 5 },
-  dimmed: { opacity: 0.55 },
-  stepper: { flexDirection: 'row', alignItems: 'center', gap: 6 },
-  stepButton: { width: 30, height: 30, borderRadius: 10, borderWidth: 1, borderColor: colors.border, alignItems: 'center', justifyContent: 'center' },
-  stepText: { color: colors.text, fontSize: 17, fontWeight: '800', marginTop: -1 },
 });

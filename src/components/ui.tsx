@@ -1,5 +1,6 @@
 import type { ReactNode } from 'react';
-import { Image, Pressable, StyleSheet, Text, View, type StyleProp, type ViewStyle } from 'react-native';
+import { Image } from 'expo-image';
+import { Pressable, StyleSheet, Text, View, type StyleProp, type ViewStyle } from 'react-native';
 import { router } from 'expo-router';
 import type { Game } from '../db/cards';
 import { imageSource } from '../net';
@@ -68,7 +69,15 @@ export function CardArt({ uri, game, width, style }: { uri: string | null | unde
   if (!uri) return <GameEmblem game={game} width={width} style={style} />;
   return (
     <View style={[styles.art, { width, height: Math.round(width / CARD_RATIO), backgroundColor: game.surface }, style]}>
-      {shown ? <Image source={imageSource(shown)} style={StyleSheet.absoluteFill} resizeMode="cover" /> : null}
+      {shown ? <Image
+          source={imageSource(shown)}
+          style={StyleSheet.absoluteFill}
+          contentFit="cover"
+          // Kept in memory and on disk: scrolling back through the binder shows images at once.
+          cachePolicy="memory-disk"
+          transition={120}
+          recyclingKey={shown}
+        /> : null}
     </View>
   );
 }

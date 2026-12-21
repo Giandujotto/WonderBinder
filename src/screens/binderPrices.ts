@@ -1,0 +1,68 @@
+import { useEffect, useState, type Dispatch, type SetStateAction } from 'react';
+import type { SQLiteDatabase } from 'expo-sqlite';
+import { setCardImage, type BinderCard } from '../db/cards';
+import { getCardTraderPrices, getCardTraderToken, type PriceMatch } from '../catalog/cardtrader';
+import { getCardmarketPrices, type MarketPrice } from '../catalog/cardmarket';
+
+export type PriceSource = 'cardmarket' | 'cardtrader';
+
+/** The price shown for a card, from the chosen source. */
+export type ShownPrice = { price: number | null; approximate: boolean; note: string };
+
+export function shownPrice(
+  source: PriceSource,
+  card: BinderCard,
+  cardmarket: Record<number, MarketPrice> | null,
+  cardtrader: Record<number, PriceMatch | null> | null,
+): ShownPrice | undefined {
+  if (source === 'cardtrader') {
+    if (!cardtrader) return undefined;
+    const match = cardtrader[card.id];
+    return match ? { price: match.price, approximate: !match.exact, note: match.differences.join(' · ') } : { price: null, approximate: false, note: '' };
+  }
+  if (!cardmarket) return undefined;
+  const market = cardmarket[card.id];
+  return { price: market?.price ?? null, approximate: Boolean(market?.note), note: market?.note ?? '' };
+}
+
+/**
+ * Cardmarket prices for every card, and CardTrader prices when a token is configured. Loaded again
+ * only when a card changes in a way that changes its price (not on every refresh of the binder).
+ */
+export function useBinderPrices(db: SQLiteDatabase, allCards: BinderCard[], setAllCards: Dispatch<SetStateAction<BinderCard[]>>) {
+  const [prices, setPrices] = useState<Record<number, PriceMatch | null> | null>(null);
+  const [marketPrices, setMarketPrices] = useState<Record<number, MarketPrice> | null>(null);
+  const [hasCardTrader, setHasCardTrader] = useState(false);
+
+  const priceKey = allCards.map((card) => `${card.id}:${card.externalId}:${card.setName}:${card.collectorNumber}:${card.language}:${card.condition}:${card.foil}`).join('|');
+  useEffect(() => {
+    let active = true;
+    void (async () => {
+      if (!allCards.length) {
+        if (active) { setPrices(null); setMarketPrices(null); }
+        return;
+      }
+      void getCardmarketPrices(allCards).then((found) => { if (active) setMarketPrices(found); }).catch(() => undefined);
+      const token = await getCardTraderToken().catch(() => null);
+      if (active) setHasCardTrader(Boolean(token));
+      if (!token) {
+        if (active) setPrices(null);
+        return;
+      }
+      const found = await getCardTraderPrices(allCards).catch(() => null);
+      if (!active) return;
+      setPrices(found?.prices ?? null);
+      // Yu-Gi-Oh!: CardTrader's picture of the exact version (alternate artworks) replaces the usual one.
+      const changed = Object.entries(found?.images ?? {})
+        .map(([id, uri]) => ({ id: Number(id), uri }))
+        .filter(({ id, uri }) => allCards.find((card) => card.id === id)?.imageUri !== uri);
+      if (!changed.length) return;
+      for (const { id, uri } of changed) await setCardImage(db, id, uri);
+      if (active) setAllCards((current) => current.map((card) => ({ ...card, imageUri: changed.find((item) => item.id === card.id)?.uri ?? card.imageUri })));
+    })();
+    return () => { active = false; };
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- priceKey captures the relevant card fields.
+  }, [priceKey]);
+
+  return { prices, marketPrices, hasCardTrader };
+}

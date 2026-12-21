@@ -8,7 +8,10 @@
     "icon": "./assets/icon.png",
     "userInterfaceStyle": "dark",
     "ios": {
-      "supportsTablet": true
+      "supportsTablet": true,
+      "infoPlist": {
+        "NSCameraUsageDescription": "WonderBinder usa la fotocamera per riconoscere le tue carte."
+      }
     },
     "android": {
       "package": "com.wonderbinder.app",
@@ -29,14 +32,6 @@
     "plugins": [
       "expo-router",
       "expo-sqlite",
-      [
-        "expo-camera",
-        {
-          "cameraPermission": "WonderBinder usa la fotocamera per acquisire le tue carte.",
-          "microphonePermission": false,
-          "recordAudioAndroid": false
-        }
-      ],
       "expo-secure-store",
       [
         "expo-splash-screen",
@@ -45,6 +40,22 @@
           "imageWidth": 220,
           "resizeMode": "contain",
           "backgroundColor": "#1C1A2A"
+        }
+      ],
+      "expo-image",
+      [
+        "react-native-vision-camera-ocr-plus",
+        {
+          "disableTranslate": true,
+          "disableNonLatinTextRecognition": true
+        }
+      ],
+      [
+        "expo-build-properties",
+        {
+          "android": {
+            "minSdkVersion": 26
+          }
         }
       ]
     ],

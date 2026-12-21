@@ -9,7 +9,7 @@ npm install
 npx expo start
 ```
 
-Lo scanner usa Google ML Kit (`@infinitered/react-native-mlkit-text-recognition`), che non è incluso in Expo Go: per provarlo serve una build installata (`preview`, APK autonomo) o una development build (`npx eas-cli@latest build -p android --profile development`, poi `npx expo start`). Nel browser e in Expo Go il resto dell'app funziona, lo scanner no.
+Lo scanner legge il video della fotocamera con VisionCamera e Google ML Kit (`react-native-vision-camera` + `react-native-vision-camera-ocr-plus`), che non sono inclusi in Expo Go: per provarlo serve una build installata (`preview`, APK autonomo) o una development build (`npx eas-cli@latest build -p android --profile development`, poi `npx expo start`). Nel browser e in Expo Go il resto dell'app funziona, lo scanner no.
 
 ## Build Android con Expo Application Services
 
@@ -33,7 +33,7 @@ La prima esecuzione può chiedere di configurare/collegare il progetto EAS e le 
 - Home con un raccoglitore per gioco (Magic, Yu-Gi-Oh!, One Piece, Pokémon): ogni riquadro mostra 3 carte casuali della collezione e il valore stimato (prezzi Cardmarket), con il totale della collezione in alto.
 - Raccoglitore con ricerca (anche per nome inglese o numero), filtri per rarità, set, tipo e, per Magic, colore; vista griglia o elenco. Tocca per modificare, tieni premuto per rimuovere (l'immagine salvata viene cancellata).
 - Aggiunta carta: cerca per nome in italiano o inglese, poi scegli set e versione; in alternativa inserimento manuale.
-- Scanner continuo (pulsante ◎): inquadra le carte una dopo l'altra, senza premere nulla, finché non tocchi "Fine". Le riconosce dal testo stampato, sul telefono e offline: Yu-Gi-Oh! dal codice del set (es. MAMS-IT040), Magic da set e numero in basso a sinistra (es. DMU • IT, 0123) o dal nome, One Piece dal codice (es. OP01-024), Pokémon dal nome. Poi un riepilogo permette di correggere set, versione, lingua, condizione, finitura e quantità prima di inserirle tutte insieme. Le foto non vengono salvate: nel raccoglitore va l'immagine del catalogo.
+- Scanner continuo (pulsante ◎): inquadra le carte una dopo l'altra, senza premere nulla, finché non tocchi "Fine". Le riconosce dal testo stampato, sul telefono e offline: Yu-Gi-Oh! dal codice del set (es. MAMS-IT040), Magic da set e numero in basso a sinistra (es. DMU • IT, 0123) o dal nome, One Piece dal codice (es. OP01-024), Pokémon dal nome. Legge direttamente i fotogrammi del video, più volte al secondo, vibra a ogni carta trovata e ha torcia, zoom e tocco per mettere a fuoco. Poi un riepilogo permette di correggere set, versione, lingua, condizione, finitura e quantità prima di inserirle tutte insieme. Nessuna foto viene scattata o salvata: nel raccoglitore va l'immagine del catalogo.
 - Magic, spunta "Includi extra" nella ricerca: anche pedine, emblemi, ruoli, carte arte, minigiochi, dungeon e sticker. Scryfall li ha solo in inglese: i nomi italiani ("Tesoro", "Guerriero Elfo", "Emblema di Kaito Shizuki") vengono da `src/catalog/magicTokenNames.json`, generato con `node scripts/build-magic-token-names.mjs` da Scryfall e dalla [wiki italiana di Magic](https://magicthegathering.fandom.com/it) (CC BY-SA). Da rilanciare quando escono nuove pedine.
 - Lingua della copia scelta all'inserimento; in modifica set e versione si scelgono solo dal catalogo (il numero non si scrive a mano).
 - Filtri per rarità e colore a pulsanti; set, tipo e sottotipo (famiglia per One Piece, tipo mostro per Yu-Gi-Oh!) in menù a tendina con il numero di carte.
