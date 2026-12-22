@@ -2,7 +2,7 @@ import type { ReactNode } from 'react';
 import { Image } from 'expo-image';
 import { Pressable, StyleSheet, Text, View, type StyleProp, type ViewStyle } from 'react-native';
 import { router } from 'expo-router';
-import type { Game } from '../db/cards';
+import type { Game, GameLook } from '../db/cards';
 import { imageSource } from '../net';
 import { useLocalImage } from '../imageCache';
 import { CARD_RATIO, colors, radius, type } from '../theme';
@@ -48,7 +48,7 @@ export function Chip({ label, active, onPress, color = colors.accent }: { label:
 }
 
 /** Original stand-in artwork for a game: a framed "card back" in the game's colours. */
-export function GameEmblem({ game, width, style }: { game: Game; width: number; style?: StyleProp<ViewStyle> }) {
+export function GameEmblem({ game, width, style }: { game: GameLook; width: number; style?: StyleProp<ViewStyle> }) {
   const height = Math.round(width / CARD_RATIO);
   return (
     <View style={[styles.emblem, { width, height, backgroundColor: game.surface, borderColor: `${game.color}66` }, style]}>

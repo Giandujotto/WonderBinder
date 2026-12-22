@@ -1,5 +1,5 @@
 import { useEffect } from 'react';
-import type { OcrLine } from './ocr';
+import type { ScanRead } from './ocr';
 
 export const ZOOM_FACTORS = [1, 1.5, 2] as const;
 
@@ -12,7 +12,8 @@ export function LiveScanner({ onUnavailable }: {
   active: boolean;
   torch: boolean;
   zoomStep: number;
-  onLines: (lines: OcrLine[]) => void;
+  findStar?: boolean;
+  onRead: (read: ScanRead) => void;
   onReady?: () => void;
   onUnavailable?: () => void;
 }) {

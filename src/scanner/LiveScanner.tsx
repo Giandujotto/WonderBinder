@@ -5,7 +5,8 @@ import type { Text } from 'react-native-vision-camera-ocr-plus';
 // Not re-exported by the package index; its hook would throw during render if ML Kit fails.
 import { createTextRecognitionPlugin } from 'react-native-vision-camera-ocr-plus/src/scanText';
 import { scheduleOnRN } from 'react-native-worklets';
-import type { OcrLine } from './ocr';
+import type { OcrLine, ScanRead } from './ocr';
+import { readStarPatch } from './star';
 
 /**
  * Time between two texts handed to the app. The OCR answers with its latest finished result, so
@@ -24,21 +25,24 @@ export function useScannerPermission() {
 function toLines(text: Text): OcrLine[] {
   return text.blocks.flatMap((block) => block.lines.map((line) => ({
     text: line.lineText.trim(),
-    top: line.lineFrame.y,
-    left: line.lineFrame.x,
+    // From the centre: the plugin's x and y are not the top-left corner on Android.
+    top: line.lineFrame.boundingCenterY - line.lineFrame.height / 2,
+    left: line.lineFrame.boundingCenterX - line.lineFrame.width / 2,
     height: line.lineFrame.height,
   }))).filter((line) => line.text);
 }
 
 /**
  * The camera preview, read continuously: ML Kit reads the text of the live frames on the device,
- * with no photo taken or saved, and `onLines` receives the lines a few times a second.
+ * with no photo taken or saved, and `onRead` receives the lines a few times a second.
  */
-export function LiveScanner({ active, torch, zoomStep, onLines, onReady, onUnavailable }: {
+export function LiveScanner({ active, torch, zoomStep, findStar, onRead, onReady, onUnavailable }: {
   active: boolean;
   torch: boolean;
   zoomStep: number;
-  onLines: (lines: OcrLine[]) => void;
+  /** One Piece: also look for the star of alternate arts next to the code. */
+  findStar?: boolean;
+  onRead: (read: ScanRead) => void;
   onReady?: () => void;
   /** Called when text recognition cannot start (always in the browser). */
   onUnavailable?: () => void;
@@ -58,7 +62,7 @@ export function LiveScanner({ active, torch, zoomStep, onLines, onReady, onUnava
   const scanText = plugin?.scanText;
   useEffect(() => { if (!plugin) onUnavailable?.(); }, [plugin, onUnavailable]);
 
-  const deliver = useCallback((text: Text) => onLines(toLines(text)), [onLines]);
+  const deliver = useCallback((text: Text, star: number[] | null) => onRead({ lines: toLines(text), star }), [onRead]);
 
   const frameOutput = useFrameOutput({
     // 1440×1920: enough pixels for the small code at the bottom of the card.
@@ -74,14 +78,22 @@ export function LiveScanner({ active, torch, zoomStep, onLines, onReady, onUnava
         const state = globalThis as unknown as { __wbLastRead?: number };
         if (now - (state.__wbLastRead ?? 0) >= READ_INTERVAL_MS) {
           state.__wbLastRead = now;
-          scheduleOnRN(deliver, text);
+          let star: number[] | null = null;
+          if (findStar) {
+            try {
+              star = readStarPatch(frame, text);
+            } catch {
+              // Pixels not readable on this phone: the version is checked by hand in the review.
+            }
+          }
+          scheduleOnRN(deliver, text, star);
         }
       } catch {
         // A frame ML Kit could not read: the next one will do.
       } finally {
         frame.dispose();
       }
-    }, [scanText, deliver]),
+    }, [scanText, deliver, findStar]),
   });
 
   if (!device || !plugin) return null;

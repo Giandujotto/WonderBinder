@@ -3,6 +3,7 @@ import type { SQLiteDatabase } from 'expo-sqlite';
 import { setCardImage, type BinderCard } from '../db/cards';
 import { getCardTraderPrices, getCardTraderToken, type PriceMatch } from '../catalog/cardtrader';
 import { getCardmarketPrices, type MarketPrice } from '../catalog/cardmarket';
+import { farAboveMarket } from '../catalog/offers';
 
 export type PriceSource = 'cardmarket' | 'cardtrader';
 
@@ -18,6 +19,11 @@ export function shownPrice(
   if (source === 'cardtrader') {
     if (!cardtrader) return undefined;
     const match = cardtrader[card.id];
+    // An offer out of the market would inflate the total: the Cardmarket trend is closer to the value.
+    const market = cardmarket?.[card.id];
+    if (match && market && farAboveMarket(card, match.price, market)) {
+      return { price: market.price, approximate: true, note: `Cardmarket · offerta a € ${match.price.toFixed(2)}` };
+    }
     return match ? { price: match.price, approximate: !match.exact, note: match.differences.join(' · ') } : { price: null, approximate: false, note: '' };
   }
   if (!cardmarket) return undefined;

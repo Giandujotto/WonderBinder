@@ -6,11 +6,19 @@ import { Image, Pressable, ScrollView, StyleSheet, Text, useWindowDimensions, Vi
 import { BinderCard, GAMES, listCards, type Game } from '../src/db/cards';
 import { getCardmarketPrices, type MarketPrice } from '../src/catalog/cardmarket';
 import { CardArt, GameEmblem, IconButton } from '../src/components/ui';
+import { chooseGames, READY_GAMES, useGameSettings } from '../src/games';
+import WelcomeScreen from '../src/screens/welcome';
 import { colors, radius, type } from '../src/theme';
 
 export default function HomeScreen() {
   const db = useSQLiteContext();
-  const [cards, setCards] = useState<BinderCard[]>([]);
+  const [allCards, setCards] = useState<BinderCard[]>([]);
+  const [loaded, setLoaded] = useState(false);
+  /** Games switched off in the settings are left out of everything here, totals and prices included. */
+  const settings = useGameSettings();
+  const hiddenGames = settings?.hidden;
+  const games = useMemo(() => (hiddenGames ? GAMES.filter((game) => !hiddenGames.has(game.id)) : []), [hiddenGames]);
+  const cards = useMemo(() => (hiddenGames ? allCards.filter((card) => !hiddenGames.has(card.game)) : []), [allCards, hiddenGames]);
   const { width } = useWindowDimensions();
   const tileWidth = (Math.min(width, 520) - 40 - 12) / 2;
   const [marketPrices, setMarketPrices] = useState<Record<number, MarketPrice> | null>(null);
@@ -21,9 +29,16 @@ export default function HomeScreen() {
   useFocusEffect(useCallback(() => {
     void listCards(db).then((found) => {
       setCards(found);
+      setLoaded(true);
       setShowcase(pickShowcase(found));
     });
   }, [db]));
+
+  // Binders from before the first-launch question: every game stays on and the question is never asked.
+  const undecided = settings !== null && !settings.chosen;
+  useEffect(() => {
+    if (undecided && allCards.length > 0) void chooseGames(READY_GAMES.map((game) => game.id)).catch(() => undefined);
+  }, [undecided, allCards.length]);
 
   // Cardmarket prices (no token needed); each card's price is cached, so this is cheap after the first time.
   const priceKey = cards.map((card) => `${card.id}:${card.externalId}:${card.foil}`).join('|');
@@ -58,6 +73,10 @@ export default function HomeScreen() {
 
   const activeBinders = GAMES.filter((g) => (stats.byGame.get(g.id)?.copies ?? 0) > 0).length;
 
+  // Nothing on screen until it is known which of the two to show.
+  if (!settings || (undecided && !loaded)) return <View style={styles.safeArea} />;
+  if (undecided && allCards.length === 0) return <WelcomeScreen />;
+
   return (
     <SafeAreaView style={styles.safeArea} edges={['top', 'bottom']}>
       <ScrollView contentContainerStyle={styles.content} showsVerticalScrollIndicator={false}>
@@ -85,7 +104,7 @@ export default function HomeScreen() {
 
         <Text style={[type.heading, styles.sectionTitle]}>Raccoglitori</Text>
         <View style={styles.grid}>
-          {GAMES.map((game) => {
+          {games.map((game) => {
             const entry = stats.byGame.get(game.id)!;
             return <BinderTile key={game.id} game={game} width={tileWidth} copies={entry.copies} recent={showcase.get(game.id) ?? []} value={entry.priced ? entry.value : null} />;
           })}

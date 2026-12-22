@@ -10,27 +10,15 @@ import { yugiohPasscode } from './yugioh';
  * - Magic: Scryfall "eur" / "eur_foil" (Cardmarket trend of the printing, English copy);
  * - Pokémon: TCGdex "cardmarket.trend" / "trend-holo";
  * - Yu-Gi-Oh!: YGOPRODeck "cardmarket_price", one price per card (cheapest printing).
- * One Piece has no free Cardmarket source: only the link to search it.
+ * One Piece has no free Cardmarket source: no price.
  */
 export type MarketPrice = {
   price: number | null;
   /** What the price refers to when it is not exactly the owned copy. */
   note?: string;
-  /** Page of the card on Cardmarket (product page when known, otherwise a search). */
-  url: string;
 };
 
 const HOUR = 60 * 60 * 1000;
-const CARDMARKET_GAMES: Record<GameId, string> = { magic: 'Magic', yugioh: 'YuGiOh', onepiece: 'OnePiece', pokemon: 'Pokemon' };
-
-export function cardmarketSearchUrl(game: GameId, query: string) {
-  return `https://www.cardmarket.com/it/${CARDMARKET_GAMES[game]}/Products/Search?searchString=${encodeURIComponent(query)}`;
-}
-
-function searchQuery(card: BinderCard) {
-  if (card.game === 'onepiece' && card.collectorNumber) return card.collectorNumber;
-  return card.nameEn ?? card.name;
-}
 
 function toNumber(value: unknown): number | null {
   const number = Number(value);
@@ -51,12 +39,11 @@ async function magicPrices(cards: BinderCard[], result: Record<number, MarketPri
       ? await scryfallCollection(needEnglish.map((card) => ({ set: card.set as string, collector_number: card.collector_number as string })))
       : [];
     const englishByNumber = new Map(english.map((card) => [`${card.set}:${card.collector_number}`, card]));
-    const map: Record<string, Pick<ScryfallCard, 'prices' | 'purchase_uris'> & { fromEnglish: boolean }> = {};
+    const map: Record<string, Pick<ScryfallCard, 'prices'> & { fromEnglish: boolean }> = {};
     for (const card of owned) {
       const en = card.lang !== 'en' ? englishByNumber.get(`${card.set}:${card.collector_number}`) : undefined;
       map[card.id] = {
         prices: en?.prices ?? card.prices,
-        purchase_uris: card.purchase_uris ?? en?.purchase_uris,
         fromEnglish: Boolean(en),
       };
     }
@@ -72,14 +59,13 @@ async function magicPrices(cards: BinderCard[], result: Record<number, MarketPri
     result[card.id] = {
       price,
       note: finishDiffers ? (card.foil ? 'non foil' : 'foil') : undefined,
-      url: found.purchase_uris?.cardmarket ?? result[card.id].url,
     };
   }
 }
 
 // --- Pokémon -------------------------------------------------------------------------------------
 
-type TcgdexPricing = { cardmarket?: { idProduct?: number; trend?: number | null; avg?: number | null; 'trend-holo'?: number | null; 'avg-holo'?: number | null } };
+type TcgdexPricing = { cardmarket?: { trend?: number | null; avg?: number | null; 'trend-holo'?: number | null; 'avg-holo'?: number | null } };
 
 async function pokemonPrices(cards: BinderCard[], result: Record<number, MarketPrice>) {
   await inBatches(cards.filter((card) => card.externalId), 4, async (card) => {
@@ -97,7 +83,6 @@ async function pokemonPrices(cards: BinderCard[], result: Record<number, MarketP
     result[card.id] = {
       price,
       note: price !== null && (card.foil ? holo === null : normal === null) ? (card.foil ? 'non holo' : 'holo') : undefined,
-      url: market.idProduct ? `https://www.cardmarket.com/it/Pokemon/Products?idProduct=${market.idProduct}` : result[card.id].url,
     };
   });
 }
@@ -119,14 +104,14 @@ async function yugiohPrices(cards: BinderCard[], result: Record<number, MarketPr
   }
   for (const card of cards) {
     const price = card.externalId ? prices[yugiohPasscode(card.externalId)] ?? null : null;
-    if (price !== null) result[card.id] = { ...result[card.id], price, note: 'minimo tra le stampe' };
+    if (price !== null) result[card.id] = { price, note: 'minimo tra le stampe' };
   }
 }
 
-/** Cardmarket price and link for each card (price null when no free source has it). */
+/** Cardmarket price for each card (price null when no free source has it). */
 export async function getCardmarketPrices(cards: BinderCard[]): Promise<Record<number, MarketPrice>> {
   const result: Record<number, MarketPrice> = Object.fromEntries(
-    cards.map((card) => [card.id, { price: null, url: cardmarketSearchUrl(card.game, searchQuery(card)) }]),
+    cards.map((card) => [card.id, { price: null }]),
   );
   const ofGame = (game: GameId) => cards.filter((card) => card.game === game);
   await Promise.all([

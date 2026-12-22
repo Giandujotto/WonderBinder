@@ -107,7 +107,7 @@ export function rankByName<T extends { name: string; nameEn?: string }>(items: T
  * Runs once per app start, in the background.
  */
 export async function pruneCatalogCache(): Promise<number> {
-  const keys = (await Storage.getAllKeys()).filter((key) => key.startsWith('catalog:'));
+  const keys = (await Storage.getAllKeys()).filter((key) => key.startsWith('catalog:') || key.startsWith('optcgapi:'));
   const now = Date.now();
   const expired: string[] = [];
   for (const key of keys) {

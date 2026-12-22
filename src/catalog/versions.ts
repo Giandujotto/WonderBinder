@@ -18,6 +18,8 @@ export function finishWithoutLanguage(printing: CatalogPrinting) {
 }
 
 export function versionKeyOf(printing: CatalogPrinting) {
+  // Magic: the number is the version. Scryfall marks "Variante" on the English printing only.
+  if (printing.game === 'magic' && printing.collectorNumber) return `${printing.collectorNumber}|`;
   return `${numberWithoutLanguage(printing.collectorNumberLabel ?? printing.collectorNumber)}|${finishWithoutLanguage(printing)}`;
 }
 
@@ -33,8 +35,12 @@ export function versionsOf(printings: CatalogPrinting[]): CardVersion[] {
   for (const printing of printings) {
     const key = versionKeyOf(printing);
     const version = versions.get(key);
-    if (version) version.printings.push(printing);
-    else versions.set(key, { key, label: versionLabel(printing), printings: [printing] });
+    if (version) {
+      version.printings.push(printing);
+      // The most detailed label of the languages.
+      const label = versionLabel(printing);
+      if (label.length > version.label.length) version.label = label;
+    } else versions.set(key, { key, label: versionLabel(printing), printings: [printing] });
   }
   const numberOfKey = (key: string) => key.split('|')[0];
   return [...versions.values()].sort((x, y) => numberOfKey(x.key).localeCompare(numberOfKey(y.key), undefined, { numeric: true }));

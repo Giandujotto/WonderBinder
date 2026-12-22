@@ -40,6 +40,8 @@ export interface CardCatalogProvider {
   /** Name shown in the attribution line. */
   readonly label: string;
   readonly searchHint: string;
+  /** Optional: more results than usual for some searches. */
+  resultLimit?(query: string): number | undefined;
   search(query: string, signal?: AbortSignal, options?: SearchOptions): Promise<CatalogCard[]>;
   getPrintings(card: CatalogCard, signal?: AbortSignal): Promise<CatalogPrinting[]>;
   /** Optional: fills in details (rarity, type, other-language name) for the chosen printing before saving. */

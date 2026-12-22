@@ -3,7 +3,7 @@ import { router, useLocalSearchParams } from 'expo-router';
 import { useSQLiteContext } from 'expo-sqlite';
 import Storage from 'expo-sqlite/kv-store';
 import { SafeAreaView } from 'react-native-safe-area-context';
-import { ActivityIndicator, KeyboardAvoidingView, Linking, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
+import { ActivityIndicator, KeyboardAvoidingView, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import { notify } from '../src/dialogs';
 import { addOrMergeCard, CONDITIONS, GAMES, getCard, getGame, languagesFor, updateCard, type BinderCard, type GameId, type NewCard } from '../src/db/cards';
 import { useCatalogProviders } from '../src/catalog';
@@ -16,6 +16,7 @@ import { CardArt, Chip, IconButton, ScreenHeader, SectionLabel } from '../src/co
 import { Dropdown } from '../src/components/Dropdown';
 import { groupLabel } from '../src/components/Groups';
 import { groupsOfCard, leaveGroup, listGroups, setGroupQuantity, type CardGroup } from '../src/db/groups';
+import { useHiddenGames } from '../src/games';
 import { colors, radius, type } from '../src/theme';
 
 const EXTRAS_KEY = 'search:magic:extras';
@@ -27,6 +28,7 @@ const numberLabel = (printing: CatalogPrinting | undefined) =>
 export default function AddCardScreen() {
   const db = useSQLiteContext();
   const providers = useCatalogProviders();
+  const hiddenGames = useHiddenGames();
   const params = useLocalSearchParams<{ game?: string; cardId?: string }>();
   const editingId = params.cardId ? Number(params.cardId) : null;
   const isEditing = editingId !== null && Number.isFinite(editingId);
@@ -112,7 +114,7 @@ export default function AddCardScreen() {
       setSearchError('');
       try {
         const found = await provider.search(trimmed, controller.signal, { extras: game === 'magic' && extras });
-        if (!controller.signal.aborted) setResults(found.slice(0, 12));
+        if (!controller.signal.aborted) setResults(found.slice(0, provider.resultLimit?.(trimmed) ?? 12));
       } catch (error) {
         if (controller.signal.aborted) return;
         console.warn('Catalog search failed', error);
@@ -180,6 +182,9 @@ export default function AddCardScreen() {
 
   const promos = useMemo(() => promoVersions(printings, printing), [printings, printing]);
   const regular = useMemo(() => regularVersion(printings, printing, language), [printings, printing, language]);
+  /** One Piece names carry the version ("Shanks (Manga)"): here it is in its own menu. */
+  const shownNameEn = printing?.nameEn ?? selected?.nameEn;
+  const shownName = printing?.nameIt ?? selected?.nameIt ?? (game === 'onepiece' ? shownNameEn : undefined) ?? selected?.name;
   /** A stamped promo shows its main set, with the promo chosen below. */
   const foldedPromo = Boolean(printing && regular && foldedSets.has(printing.setCode?.toUpperCase() ?? ''));
   const shownSet = foldedPromo ? regular : printing;
@@ -348,7 +353,7 @@ export default function AddCardScreen() {
         <ScrollView contentContainerStyle={styles.content} keyboardShouldPersistTaps="handled" showsVerticalScrollIndicator={false}>
           {!isEditing && (
             <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.gameRow}>
-              {GAMES.map((item) => (
+              {GAMES.filter((item) => item.id === game || !hiddenGames?.has(item.id)).map((item) => (
                 <Chip key={item.id} label={`${item.symbol}  ${item.label}`} active={game === item.id} color={item.color} onPress={() => switchGame(item.id)} />
               ))}
             </ScrollView>
@@ -423,9 +428,9 @@ export default function AddCardScreen() {
                 <CardArt uri={printing?.imageUrl ?? selected.imageUrl} game={currentGame} width={112} />
                 <View style={styles.selectedCopy}>
                   <Text style={[type.eyebrow, { color: currentGame.color }]}>DAL CATALOGO</Text>
-                  <Text style={styles.selectedName}>{printing?.nameIt ?? selected.nameIt ?? selected.name}</Text>
-                  {(printing?.nameEn ?? selected.nameEn) && (printing?.nameEn ?? selected.nameEn) !== (printing?.nameIt ?? selected.nameIt) ? (
-                    <Text style={styles.selectedAlt}>{printing?.nameEn ?? selected.nameEn}</Text>
+                  <Text style={styles.selectedName}>{shownName}</Text>
+                  {shownNameEn && shownNameEn !== shownName ? (
+                    <Text style={styles.selectedAlt}>{shownNameEn}</Text>
                   ) : null}
                   {printing?.rarity ? <Text style={styles.selectedMeta}>{printing.rarity}</Text> : null}
                   {!existing?.source && (
@@ -579,16 +584,11 @@ export default function AddCardScreen() {
             </View>
           )}
 
-          {isEditing && market && (
-            <Pressable onPress={() => void Linking.openURL(market.url)} style={({ pressed }) => [styles.marketLink, pressed && styles.pressed]} accessibilityRole="link">
-              <View style={styles.flex}>
-                <Text style={styles.marketTitle}>Cardmarket</Text>
-                <Text style={styles.marketMeta}>
-                  {market.price !== null ? `Trend € ${market.price.toFixed(2)}${market.note ? ` · ${market.note}` : ''}` : 'Prezzo non disponibile: apri la ricerca'}
-                </Text>
-              </View>
-              <Text style={[styles.resultArrow, { color: currentGame.color }]}>↗</Text>
-            </Pressable>
+          {isEditing && market && market.price !== null && (
+            <View style={styles.marketPanel}>
+              <Text style={styles.marketTitle}>Cardmarket</Text>
+              <Text style={styles.marketMeta}>{`Trend € ${market.price.toFixed(2)}${market.note ? ` · ${market.note}` : ''}`}</Text>
+            </View>
           )}
 
         </ScrollView>
@@ -652,7 +652,7 @@ const styles = StyleSheet.create({
   stepperText: { color: colors.text, fontSize: 22, fontWeight: '600' },
   stepperValue: { color: colors.text, fontSize: 17, fontWeight: '800', minWidth: 36, textAlign: 'center' },
   conditions: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
-  marketLink: { flexDirection: 'row', alignItems: 'center', gap: 12, padding: 14, marginBottom: 22, borderRadius: radius.md, borderWidth: 1, borderColor: colors.border, backgroundColor: colors.surface },
+  marketPanel: { padding: 14, marginBottom: 22, borderRadius: radius.md, borderWidth: 1, borderColor: colors.border, backgroundColor: colors.surface },
   marketTitle: { color: colors.text, fontSize: 15, fontWeight: '800' },
   marketMeta: { ...type.caption, marginTop: 3 },
   footer: { paddingHorizontal: 20, paddingTop: 12, paddingBottom: 8, borderTopWidth: 1, borderTopColor: colors.border, backgroundColor: colors.background },

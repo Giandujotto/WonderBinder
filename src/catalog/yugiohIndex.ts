@@ -1,4 +1,5 @@
 import type { SQLiteDatabase } from 'expo-sqlite';
+import { lookAlikeKey, matchYugiohSet, matchYugiohTail, type YugiohCode } from '../scanner/codes';
 import { normalizeText } from './cache';
 import type { CatalogCard } from './types';
 import { YGO_INDEX_MAX_AGE, YGO_INDEX_URL } from './config';
@@ -70,6 +71,46 @@ async function insertChunks(db: SQLiteDatabase, table: string, columns: string[]
   }
 }
 
+/** What the scanner looks up at every read, kept in memory until a new index is downloaded. */
+type ScannerLists = {
+  sets: Set<string>;
+  /** Sets by lookAlikeKey, for codes with misread characters. */
+  setsByLook: Map<string, string>;
+  /** Card ids by name without spaces and punctuation, in both languages. */
+  idsByName: Map<string, string[]>;
+  /** Numbers of each set, loaded the first time the set is read. */
+  tails: Map<string, string[]>;
+};
+let scannerLists: Promise<ScannerLists> | null = null;
+
+/** OCR drops apostrophes and spaces ("DELL INCUBO"): names are compared without them. */
+const nameKey = (name: string | null) => normalizeText(name).replace(/[^a-z0-9]/g, '');
+
+function loadScannerLists(db: SQLiteDatabase): Promise<ScannerLists> {
+  scannerLists ??= (async () => {
+    const [prefixes, names] = await Promise.all([
+      db.getAllAsync<{ prefix: string }>("SELECT DISTINCT substr(set_number, 1, instr(set_number, '-') - 1) AS prefix FROM ygo_prints WHERE instr(set_number, '-') > 1"),
+      db.getAllAsync<{ id: string; name_en: string; name_it: string | null }>('SELECT id, name_en, name_it FROM ygo_cards'),
+    ]);
+    const idsByName = new Map<string, string[]>();
+    for (const row of names) {
+      for (const key of new Set([nameKey(row.name_en), nameKey(row.name_it)])) {
+        if (key) idsByName.set(key, [...(idsByName.get(key) ?? []), row.id]);
+      }
+    }
+    return {
+      sets: new Set(prefixes.map((row) => row.prefix)),
+      setsByLook: new Map(prefixes.map((row) => [lookAlikeKey(row.prefix), row.prefix])),
+      idsByName,
+      tails: new Map<string, string[]>(),
+    };
+  })().catch((error: unknown) => {
+    scannerLists = null;
+    throw error;
+  });
+  return scannerLists;
+}
+
 async function downloadIndex(db: SQLiteDatabase) {
   const response = await fetch(YGO_INDEX_URL, { headers: { Accept: 'application/json' } });
   if (!response.ok) throw new Error(`Indice Yu-Gi-Oh! non scaricabile (${response.status}).`);
@@ -110,6 +151,7 @@ async function downloadIndex(db: SQLiteDatabase) {
       ${hasArtworks ? "INSERT OR REPLACE INTO ygo_meta (key, value) VALUES ('artworks', '1');" : ''}
       COMMIT;
     `);
+    scannerLists = null;
   } catch (error) {
     await db.execAsync('ROLLBACK').catch(() => undefined);
     await db.execAsync('DROP TABLE IF EXISTS ygo_cards_next; DROP TABLE IF EXISTS ygo_prints_next;').catch(() => undefined);
@@ -194,38 +236,83 @@ export function refreshYugiohIndex(db: SQLiteDatabase) {
   return refresh(db);
 }
 
+/** Ids of the cards with exactly this name, in Italian or English, whatever the punctuation. */
+export async function findYugiohIdsByName(db: SQLiteDatabase, name: string): Promise<string[]> {
+  const key = nameKey(name);
+  return key.length >= 3 ? (await loadScannerLists(db)).idsByName.get(key) ?? [] : [];
+}
+
+export async function getYugiohIndexCard(db: SQLiteDatabase, id: string): Promise<YugiohIndexCard | null> {
+  const row = await db.getFirstAsync<{ id: string; name_en: string; name_it: string | null; type_line: string | null }>(
+    'SELECT id, name_en, name_it, type_line FROM ygo_cards WHERE id = ?', id,
+  );
+  return row ? { id: row.id, nameEn: row.name_en, nameIt: row.name_it, typeLine: row.type_line } : null;
+}
+
+/** `variants` counts the rarities and artworks sharing the number: the code does not tell them apart. */
+export type YugiohCodeMatch = { card: CatalogCard; cardId: string; variants: number };
+
 /**
- * Finds the printing behind a set number read by the scanner ("MAMS" + "IT" + "040"). The language
- * letters are often misread or missing (old sets), so any language with that prefix and number counts,
- * preferring the one read.
+ * Finds the printing behind a set number read by the scanner, OCR mistakes allowed.
+ * With `ids` (cards whose name was read) only their printing in that set counts, whatever the number:
+ * a digit read wrong would otherwise give another card of the same set.
  */
-export async function findYugiohPrintBySetNumber(db: SQLiteDatabase, prefix: string, language: string, number: string): Promise<CatalogCard | null> {
-  const row = await db.getFirstAsync<{ id: string; name_en: string; name_it: string | null; type_line: string | null; set_number: string; set_name: string; rarity: string | null; language: string; released: string | null; art: number | null }>(
+export async function findYugiohPrintByCode(db: SQLiteDatabase, code: YugiohCode, ids: string[] = []): Promise<YugiohCodeMatch | null> {
+  const lists = await loadScannerLists(db);
+  const set = matchYugiohSet(code.set, lists.sets, lists.setsByLook);
+  if (!set) return null;
+  let setNumber: string | undefined;
+  if (ids.length) {
+    const own = await db.getAllAsync<{ set_number: string }>(
+      `SELECT DISTINCT set_number FROM ygo_prints WHERE card_id IN (${ids.map(() => '?').join(', ')}) AND set_number >= ? AND set_number < ?`,
+      ...ids, `${set}-`, `${set}.`,
+    );
+    const tails = own.map((row) => row.set_number.slice(set.length + 1));
+    // The number as read; else the Italian one if there is just one (the name already says the card).
+    const italian = tails.filter((tail) => tail.startsWith('IT'));
+    const tail = matchYugiohTail(code, tails) ?? (italian.length === 1 ? italian[0] : tails.length === 1 ? tails[0] : null);
+    if (tail) setNumber = `${set}-${tail}`;
+  } else {
+    let tails = lists.tails.get(set);
+    if (!tails) {
+      // "." comes right after "-": a range uses the index on set_number, LIKE does not.
+      const rows = await db.getAllAsync<{ set_number: string }>('SELECT DISTINCT set_number FROM ygo_prints WHERE set_number >= ? AND set_number < ?', `${set}-`, `${set}.`);
+      tails = rows.map((row) => row.set_number.slice(set.length + 1));
+      lists.tails.set(set, tails);
+    }
+    const tail = matchYugiohTail(code, tails);
+    if (tail) setNumber = `${set}-${tail}`;
+  }
+  if (!setNumber) return null;
+  const rows = await db.getAllAsync<{ id: string; name_en: string; name_it: string | null; type_line: string | null; set_number: string; set_name: string; rarity: string | null; language: string; released: string | null; art: number | null }>(
     `SELECT c.id, c.name_en, c.name_it, c.type_line, p.set_number, p.set_name, p.rarity, p.language, p.released, p.art
      FROM ygo_prints p JOIN ygo_cards c ON c.id = p.card_id
-     WHERE p.set_number = ? OR (p.set_number LIKE ? AND length(p.set_number) <= ?)
-     ORDER BY p.set_number = ? DESC, p.language = 'it' DESC, p.art
-     LIMIT 1`,
-    `${prefix}-${language}${number}`,
-    `${prefix}-%${number}`,
-    prefix.length + number.length + 3,
-    `${prefix}-${language}${number}`,
+     WHERE p.set_number = ?
+     ORDER BY p.language = 'it' DESC, p.art, p.rowid DESC`,
+    setNumber,
   );
+  // The index lists the rarest version first: until the user chooses, the plainest one is assumed.
+  const mine = ids.length ? rows.filter((row) => ids.includes(row.id)) : rows;
+  const row = mine[0];
   if (!row) return null;
   const images = /^\d+$/.test(row.id)
     ? { imageUrl: `https://images.ygoprodeck.com/images/cards/${row.id}.jpg`, thumbnailUrl: `https://images.ygoprodeck.com/images/cards_small/${row.id}.jpg` }
     : {};
   return {
-    game: 'yugioh',
-    externalId: `${row.id}:${row.set_number}:${row.rarity ?? ''}${(row.art ?? 1) > 1 ? `:a${row.art}` : ''}`,
-    name: row.language === 'it' ? row.name_it ?? row.name_en : row.name_en,
-    nameEn: row.name_en,
-    nameIt: row.name_it ?? undefined,
-    language: row.language === 'it' ? 'it' : 'en',
-    typeLine: row.type_line ?? undefined,
-    setName: row.set_name,
-    collectorNumber: row.set_number,
-    rarity: row.rarity ?? undefined,
-    ...images,
+    cardId: row.id,
+    variants: new Set(mine.filter((item) => item.id === row.id).map((item) => `${item.rarity ?? ''}:${item.art ?? 1}`)).size,
+    card: {
+      game: 'yugioh',
+      externalId: `${row.id}:${row.set_number}:${row.rarity ?? ''}${(row.art ?? 1) > 1 ? `:a${row.art}` : ''}`,
+      name: row.language === 'it' ? row.name_it ?? row.name_en : row.name_en,
+      nameEn: row.name_en,
+      nameIt: row.name_it ?? undefined,
+      language: row.language === 'it' ? 'it' : 'en',
+      typeLine: row.type_line ?? undefined,
+      setName: row.set_name,
+      collectorNumber: row.set_number,
+      rarity: row.rarity ?? undefined,
+      ...images,
+    },
   };
 }

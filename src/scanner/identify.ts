@@ -1,13 +1,16 @@
 import type { SQLiteDatabase } from 'expo-sqlite';
 import type { GameId } from '../db/cards';
 import { normalizeText } from '../catalog/cache';
-import { onepieceProvider } from '../catalog/onepiece';
+import { onePiecePrintings } from '../catalog/onepiece';
+import { pickOnePieceVersion } from '../catalog/onepieceVersions';
 import { pokemonProvider } from '../catalog/pokemon';
-import { scryfallFuzzyName, scryfallPrinting, scryfallSetCodes } from '../catalog/scryfall';
+import { scryfallFuzzyName, scryfallPrinting, scryfallProvider, scryfallSetCodes } from '../catalog/scryfall';
 import type { CatalogCard } from '../catalog/types';
-import { ensureYugiohIndex, findYugiohPrintBySetNumber, searchYugiohIndex } from '../catalog/yugiohIndex';
-import type { OcrLine } from './ocr';
-import { collectorNumbers, guessName, nameMatches, readMagicExtraKind, readMagicSetLine, readsAsToken, readOnePieceCode, readYugiohCode } from './codes';
+import { versionsOf } from '../catalog/versions';
+import { ensureYugiohIndex, findYugiohIdsByName, findYugiohPrintByCode, getYugiohIndexCard } from '../catalog/yugiohIndex';
+import type { OcrLine, ScanRead } from './ocr';
+import { STAR_LIKENESS, starLikeness } from './star';
+import { collectorNumbers, guessName, nameMatches, readMagicExtraKind, readMagicSetLine, readsAsOnePieceSpecial, readsAsToken, readOnePieceCode, readYugiohCodes } from './codes';
 
 export { guessName } from './codes';
 
@@ -23,6 +26,15 @@ export type ScanResult =
     foil?: boolean;
     /** True when the read is not certain: the scanner waits for a second identical read. */
     confirm: boolean;
+    /** The code is shared by several versions (Yu-Gi-Oh! rarities): the review asks to choose. */
+    checkVersion?: boolean;
+    /** Magic: found by name inside the set because the number was not read, and it may be another version. */
+    guessed?: boolean;
+    /**
+     * One Piece: the code is shared by all versions of the card. `code` keeps reads of one copy
+     * together, `marked` says a star or "SP" was seen (it never appears on an ordinary card).
+     */
+    version?: { code: string; marked: boolean; certain: boolean };
   }
   /** Nothing certain: the best text to search for, possibly empty. */
   | { kind: 'query'; query: string };
@@ -30,39 +42,42 @@ export type ScanResult =
 // --- Yu-Gi-Oh!: set number under the artwork, e.g. "MAMS-IT040" or "LOB-005" ---------------
 
 async function identifyYugioh(db: SQLiteDatabase, lines: OcrLine[], name: string): Promise<ScanResult> {
-  const hasIndex = await ensureYugiohIndex(db);
-  if (hasIndex) {
-    for (const line of lines) {
-      const code = readYugiohCode(line.text);
-      if (!code) continue;
-      const found = await findYugiohPrintBySetNumber(db, code.set, code.region, code.number);
-      if (found) return { kind: 'card', card: found, via: 'code', language: code.language, confirm: false };
-    }
-    if (name) {
-      const rows = await searchYugiohIndex(db, name, 5);
-      const target = normalizeText(name);
-      const exact = rows.find((row) => normalizeText(row.nameIt) === target || normalizeText(row.nameEn) === target);
-      if (exact) {
-        return {
-          kind: 'card',
-          via: 'name',
-          confirm: true,
-          card: {
-            game: 'yugioh',
-            externalId: exact.id,
-            name: exact.nameIt ?? exact.nameEn,
-            nameEn: exact.nameEn,
-            nameIt: exact.nameIt ?? undefined,
-            typeLine: exact.typeLine ?? undefined,
-            ...(/^\d+$/.test(exact.id)
-              ? { imageUrl: `https://images.ygoprodeck.com/images/cards/${exact.id}.jpg`, thumbnailUrl: `https://images.ygoprodeck.com/images/cards_small/${exact.id}.jpg` }
-              : {}),
-          },
-        };
-      }
+  if (!(await ensureYugiohIndex(db))) return { kind: 'query', query: name };
+  // The name, when it is exactly a card's, decides the card; the code then says the printing.
+  const ids = name ? await findYugiohIdsByName(db, name) : [];
+  for (const line of lines) {
+    for (const code of readYugiohCodes(line.text)) {
+      const found = await findYugiohPrintByCode(db, code, ids);
+      if (!found) continue;
+      return {
+        kind: 'card',
+        card: found.card,
+        via: 'code',
+        language: code.language,
+        // The name (foil, glare) often cannot be read: then the code alone must be read twice.
+        confirm: !ids.length && !nameMatches(found.card, name),
+        checkVersion: found.variants > 1,
+      };
     }
   }
-  return { kind: 'query', query: name };
+  const card = ids.length ? await getYugiohIndexCard(db, ids[0]) : null;
+  if (!card) return { kind: 'query', query: name };
+  return {
+    kind: 'card',
+    via: 'name',
+    confirm: true,
+    card: {
+      game: 'yugioh',
+      externalId: card.id,
+      name: card.nameIt ?? card.nameEn,
+      nameEn: card.nameEn,
+      nameIt: card.nameIt ?? undefined,
+      typeLine: card.typeLine ?? undefined,
+      ...(/^\d+$/.test(card.id)
+        ? { imageUrl: `https://images.ygoprodeck.com/images/cards/${card.id}.jpg`, thumbnailUrl: `https://images.ygoprodeck.com/images/cards_small/${card.id}.jpg` }
+        : {}),
+    },
+  };
 }
 
 // --- Magic: collector number and "DMU • IT" at the bottom left (cards since 2014) ----------
@@ -125,6 +140,22 @@ function nameInSet(name: string, set: string) {
   return lookup;
 }
 
+/** Whether the card has more versions in its set (showcase, promo pack…): only the number tells them apart. */
+const versionLookups = new Map<string, Promise<boolean>>();
+function hasOtherVersions(card: CatalogCard) {
+  let lookup = versionLookups.get(card.externalId);
+  if (!lookup) {
+    lookup = scryfallProvider.getPrintings(card)
+      .then((printings) => versionsOf(printings.filter((item) => item.setCode === card.setCode)).length > 1)
+      .catch(() => {
+        versionLookups.delete(card.externalId);
+        return true;
+      });
+    versionLookups.set(card.externalId, lookup);
+  }
+  return lookup;
+}
+
 /**
  * Whether the card's name is among the lines read. The video frame also shows what is around the
  * card, so the top line is not always the name: any line that reads as the name counts.
@@ -166,7 +197,8 @@ async function identifyMagic(lines: OcrLine[], name: string): Promise<ScanResult
         // table behind the card): only a card whose name really is the one read counts.
         if (!byName?.collectorNumber || !nameMatches(byName, name)) continue;
         const card = (await printing(set, byName.collectorNumber, language)) ?? byName;
-        return { kind: 'card', card, via: 'code', language, foil, confirm: true };
+        const guessed = await hasOtherVersions(byName);
+        return { kind: 'card', card, via: 'code', language, foil, confirm: true, guessed, checkVersion: guessed };
       }
     }
     // Without a name match the card must be read the same way twice.
@@ -183,12 +215,23 @@ async function identifyMagic(lines: OcrLine[], name: string): Promise<ScanResult
 
 // --- One Piece: card code at the bottom right, e.g. "OP01-024" or "ST10-005" ----------------
 
-async function identifyOnePiece(lines: OcrLine[], name: string): Promise<ScanResult> {
+async function identifyOnePiece({ lines, star }: ScanRead, name: string): Promise<ScanResult> {
   for (const line of lines) {
     const code = readOnePieceCode(line.text);
     if (!code) continue;
-    const found = (await onepieceProvider.search(code).catch(() => [])).find((card) => card.collectorNumber === code);
-    if (found) return { kind: 'card', card: found, via: 'code', confirm: false };
+    const printings = await onePiecePrintings(code).catch(() => []);
+    const marks = { star: star ? starLikeness(star) >= STAR_LIKENESS : null, special: readsAsOnePieceSpecial(lines, line) };
+    const found = pickOnePieceVersion(printings, marks);
+    if (!found) continue;
+    const marked = marks.special || marks.star === true;
+    return {
+      kind: 'card',
+      card: found.printing,
+      via: 'code',
+      // Without a mark, a second look: the star may have been blurred.
+      confirm: printings.length > 1,
+      version: { code, marked, certain: found.certain },
+    };
   }
   return { kind: 'query', query: name };
 }
@@ -206,7 +249,8 @@ async function identifyPokemon(name: string): Promise<ScanResult> {
 }
 
 /** Recognizes a card from the text read on its photo. */
-export async function identifyCard(db: SQLiteDatabase, game: GameId, lines: OcrLine[]): Promise<ScanResult> {
+export async function identifyCard(db: SQLiteDatabase, game: GameId, read: ScanRead): Promise<ScanResult> {
+  const { lines } = read;
   const name = guessName(lines);
   switch (game) {
     case 'yugioh':
@@ -214,7 +258,7 @@ export async function identifyCard(db: SQLiteDatabase, game: GameId, lines: OcrL
     case 'magic':
       return identifyMagic(lines, name);
     case 'onepiece':
-      return identifyOnePiece(lines, name);
+      return identifyOnePiece(read, name);
     default:
       return identifyPokemon(name);
   }

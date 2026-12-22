@@ -1,6 +1,6 @@
 import { describe, expect, it } from '@jest/globals';
 import type { BinderCard } from '../db/cards';
-import { artOf, closestOffer, looksAlternate, numberKey } from '../catalog/offers';
+import { artOf, closestOffer, farAboveMarket, findExpansion, looksAlternate, numberKey, tokenNumberKey } from '../catalog/offers';
 
 const card = (overrides: Partial<BinderCard> = {}): BinderCard => ({
   id: 1, game: 'magic', name: 'Fulmine', nameEn: 'Lightning Bolt', nameIt: 'Fulmine', externalId: null, source: 'scryfall',
@@ -38,6 +38,41 @@ describe('closestOffer', () => {
 
   it('returns null without offers', () => {
     expect(closestOffer(card(), [])).toBeNull();
+  });
+});
+
+describe('farAboveMarket', () => {
+  it('flags a lone offer far above the trend, not ordinary differences', () => {
+    const copy = card({ language: 'en', foil: true });
+    expect(farAboveMarket(copy, 123.55, { price: 29.92 })).toBe(true);
+    expect(farAboveMarket(copy, 37.47, { price: 29.92 })).toBe(false);
+    expect(farAboveMarket(copy, 0.5, { price: 0.05 })).toBe(false);
+  });
+
+  it('stays out when the trend does not refer to the same copy', () => {
+    expect(farAboveMarket(card({ game: 'yugioh' }), 50, { price: 1 })).toBe(false);
+    expect(farAboveMarket(card({ language: 'ja' }), 50, { price: 1 })).toBe(false);
+    expect(farAboveMarket(card(), 50, { price: 1, note: 'non foil' })).toBe(false);
+    expect(farAboveMarket(card(), 50, { price: null })).toBe(false);
+  });
+});
+
+describe('findExpansion', () => {
+  const sets = ['Commander: Adventures in the Forgotten Realms', 'D&D: Adventures in the Forgotten Realms Collectors', 'D&D: Adventures in the Forgotten Realms',
+    'Dominaria United', 'Dominaria', 'Marvel Super Heroes', 'Commander: Marvel Super Heroes'].map((name) => ({ name }));
+
+  it('finds tokens in the set they belong to', () => {
+    expect(findExpansion(sets, 'Adventures in the Forgotten Realms Tokens')?.name).toBe('D&D: Adventures in the Forgotten Realms');
+    expect(findExpansion(sets, 'Dominaria Tokens')?.name).toBe('Dominaria');
+    expect(tokenNumberKey('T15')).toBe(tokenNumberKey('015'));
+    expect(tokenNumberKey('T 4/15')).toBe('4');
+  });
+
+  it('keeps ordinary and Commander sets apart', () => {
+    expect(findExpansion(sets, 'Dominaria')?.name).toBe('Dominaria');
+    expect(findExpansion(sets, 'Marvel Super Heroes')?.name).toBe('Marvel Super Heroes');
+    expect(findExpansion(sets, 'Marvel Super Heroes Commander')?.name).toBe('Commander: Marvel Super Heroes');
+    expect(findExpansion(sets, 'Zendikar')).toBeUndefined();
   });
 });
 

@@ -1,9 +1,8 @@
-import Storage from 'expo-sqlite/kv-store';
+import { cached, inBatches, normalizeText } from './cache';
+import { readDonName, readOnePieceName } from './onepieceVersions';
 import type { CardCatalogProvider, CatalogCard, CatalogPrinting } from './types';
 
 const API_ROOT = 'https://optcgapi.com/api';
-const CACHE_DURATION = 24 * 60 * 60 * 1000;
-const REQUEST_GAP = 180;
 
 type OptcgSet = { set_name: string; set_id: string };
 
@@ -18,100 +17,142 @@ type OptcgApiCard = {
   sub_types?: string;
   card_image_id?: string;
   card_image?: string;
-  market_price?: number | null;
+  /** DON!! cards only: name and set together, "DON!! Card (Luffy) - One Piece Promotion Cards (OP-PR)". */
+  optcg_don_name?: string;
 };
 
-type CacheEntry<T> = { expiresAt: number; data: T };
+const FIELDS = ['card_name', 'set_name', 'set_id', 'card_set_id', 'rarity', 'card_color', 'card_type', 'sub_types', 'card_image_id', 'card_image', 'optcg_don_name'] as const;
 
-const searchCache = new Map<string, CacheEntry<CatalogCard[]>>();
-const printingCache = new Map<string, CacheEntry<CatalogPrinting[]>>();
-const setCardCache = new Map<string, CacheEntry<OptcgApiCard[]>>();
-let catalogPromise: Promise<OptcgApiCard[]> | undefined;
-let lastRequestAt = 0;
-
-async function requestJson<T>(url: string): Promise<T> {
-  const response = await fetch(url, { headers: { Accept: 'application/json' } });
+async function requestJson<T>(path: string): Promise<T> {
+  const response = await fetch(`${API_ROOT}/${path}/`, { headers: { Accept: 'application/json' } });
   if (!response.ok) throw new Error(`OPTCG API request failed (${response.status})`);
   return response.json() as Promise<T>;
 }
 
-async function waitForRequestSlot() {
-  const delay = Math.max(0, REQUEST_GAP - (Date.now() - lastRequestAt));
-  if (delay) await new Promise((resolve) => setTimeout(resolve, delay));
-  lastRequestAt = Date.now();
+/** A list of cards, kept for a day with only the fields the app reads. */
+function cardList(path: string) {
+  return cached(`optcg:${path}`, async () => {
+    const cards = await requestJson<OptcgApiCard[]>(path);
+    return cards.map((card) => Object.fromEntries(FIELDS.map((key) => [key, card[key]])) as OptcgApiCard);
+  });
 }
 
-async function readPersistentCache<T>(key: string): Promise<CacheEntry<T> | null> {
-  try {
-    const stored = await Storage.getItem(key);
-    if (!stored) return null;
-    const cached = JSON.parse(stored) as CacheEntry<T>;
-    if (cached.expiresAt > Date.now()) return cached;
-  } catch {
-    // A stale or unavailable cache must not prevent a fresh catalog request.
-  }
-  return null;
-}
+/**
+ * Every printing, by card code ("OP01-024"): boosters first, then starter decks, then promos.
+ * DON!! cards have no code: they are kept by artwork, under donKey.
+ */
+type Catalog = Map<string, CatalogPrinting[]>;
+const DON_KEY = 'DON:';
+const donKey = (name: string | undefined) => `${DON_KEY}${normalizeText(name)}`;
+let catalogPromise: Promise<Catalog> | undefined;
 
-async function writePersistentCache<T>(key: string, entry: CacheEntry<T>) {
-  try {
-    await Storage.setItem(key, JSON.stringify(entry));
-  } catch {
-    // The in-memory result remains available if device storage is unavailable.
-  }
-}
-
-async function getSets(): Promise<OptcgSet[]> {
-  const cached = await readPersistentCache<OptcgSet[]>('optcgapi:sets');
-  if (cached && Array.isArray(cached.data)) return cached.data;
-  await waitForRequestSlot();
-  const sets = await requestJson<OptcgSet[]>(`${API_ROOT}/allSets/`);
-  await writePersistentCache('optcgapi:sets', { expiresAt: Date.now() + CACHE_DURATION, data: sets });
-  return sets;
-}
-
-async function getCardsForSet(set: OptcgSet): Promise<OptcgApiCard[]> {
-  const cached = setCardCache.get(set.set_id) ?? await readPersistentCache<OptcgApiCard[]>(`optcgapi:set:${set.set_id}`);
-  if (cached && Array.isArray(cached.data)) {
-    setCardCache.set(set.set_id, cached);
-    return cached.data;
-  }
-
-  await waitForRequestSlot();
-  const cards = await requestJson<OptcgApiCard[]>(`${API_ROOT}/sets/${encodeURIComponent(set.set_id)}/`);
-  const entry = { expiresAt: Date.now() + CACHE_DURATION, data: cards };
-  setCardCache.set(set.set_id, entry);
-  await writePersistentCache(`optcgapi:set:${set.set_id}`, entry);
-  return cards;
-}
-
-async function loadCatalog(): Promise<OptcgApiCard[]> {
-  if (!catalogPromise) {
-    catalogPromise = (async () => {
-      const sets = await getSets();
-      const cards: OptcgApiCard[] = [];
-      for (const set of sets) cards.push(...await getCardsForSet(set));
-      return cards;
-    })().catch((error: unknown) => {
-      catalogPromise = undefined;
-      throw error;
+function loadCatalog(): Promise<Catalog> {
+  catalogPromise ??= (async () => {
+    const sets = await cached('optcg:sets', () => requestJson<OptcgSet[]>('allSets'));
+    const lists: OptcgApiCard[][] = sets.map(() => []);
+    let failed = 0;
+    await inBatches(sets.map((set, index) => ({ set, index })), 3, async ({ set, index }) => {
+      try {
+        lists[index] = await cardList(`sets/${encodeURIComponent(set.set_id)}`);
+      } catch {
+        failed += 1;
+      }
     });
-  }
+    const [decks, promos, dons] = await Promise.all(['allSTCards', 'allPromos', 'allDonCards'].map((path) => cardList(path).catch(() => {
+      failed += 1;
+      return [] as OptcgApiCard[];
+    })));
+    const catalog = buildCatalog([...lists.flat(), ...decks], promos);
+    addDonCards(catalog, dons);
+    if (!catalog.size) throw new Error('OPTCG API unavailable');
+    // Something is missing: usable now, but tried again at the next search.
+    if (failed) catalogPromise = undefined;
+    return catalog;
+  })().catch((error: unknown) => {
+    catalogPromise = undefined;
+    throw error;
+  });
   return catalogPromise;
 }
 
-function mapCard(card: OptcgApiCard): CatalogCard {
+function buildCatalog(cards: OptcgApiCard[], promos: OptcgApiCard[]): Catalog {
+  const catalog: Catalog = new Map();
+  const ids = new Set<string>();
+  const add = (card: OptcgApiCard, promo: boolean) => {
+    const printing = mapCard(card, promo);
+    if (!printing.collectorNumber) return;
+    // The same image id is used for different printings (a set card and its promo): the set tells them apart.
+    const base = printing.externalId;
+    const inSet = `${base}@${promo ? 'promo' : printing.setCode ?? ''}`;
+    let id = ids.has(base) ? inSet : base;
+    for (let n = 2; ids.has(id); n += 1) id = `${inSet}.${n}`;
+    ids.add(id);
+    const printings = catalog.get(printing.collectorNumber) ?? [];
+    // Two versions with the same label in one set stay two choices.
+    const label = printing.finishLabel;
+    const taken = (value: string | undefined) => printings.some((p) => p.setName === printing.setName && p.finishLabel === value);
+    let unique = label;
+    for (let n = 2; taken(unique); n += 1) unique = `${label} ${n}`;
+    printings.push({ ...printing, externalId: id, finishLabel: unique });
+    catalog.set(printing.collectorNumber, printings);
+  };
+  cards.forEach((card) => add(card, false));
+  promos.forEach((card) => add(card, true));
+  return catalog;
+}
+
+function addDonCards(catalog: Catalog, dons: OptcgApiCard[]) {
+  const ids = new Set<string>();
+  for (const don of dons) {
+    const { name, label } = readDonName(don.card_name);
+    const full = don.optcg_don_name ?? don.card_name;
+    // The catalog's own ids are row numbers: the full name stays the same if the list changes.
+    const base = `don:${normalizeText(full).replace(/^don!!\s*(card)?/, '').replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'base'}`;
+    let id = base;
+    for (let n = 2; ids.has(id); n += 1) id = `${base}.${n}`;
+    ids.add(id);
+    // A few have no set of their own, only the one in the full name.
+    const setName = don.set_name ?? full.match(/\s-\s(.+?)(?:\s\([^()]*\))?$/)?.[1];
+    const promo = !setName || setName === 'One Piece Promotion Cards';
+    const setCode = promo ? 'Promo' : don.set_id ?? full.match(/\(([A-Z]+-?\d+)\)$/)?.[1];
+    const key = donKey(name);
+    const printings = catalog.get(key) ?? [];
+    let unique = label;
+    for (let n = 2; printings.some((p) => p.setName === setName && p.finishLabel === unique); n += 1) unique = `${label} ${n}`;
+    printings.push({
+      game: 'onepiece',
+      externalId: id,
+      name: label === 'Normale' ? name : `${name} (${label})`,
+      nameEn: name,
+      language: 'en',
+      setName,
+      setId: promo ? 'promo' : setCode,
+      setCode,
+      imageUrl: don.card_image || undefined,
+      thumbnailUrl: don.card_image || undefined,
+      rarity: 'DON!!',
+      typeLine: 'DON!!',
+      finishLabel: unique,
+    });
+    catalog.set(key, printings);
+  }
+}
+
+function mapCard(card: OptcgApiCard, promo: boolean): CatalogPrinting {
   const collectorNumber = card.card_set_id ?? '';
   const externalId = card.card_image_id ?? collectorNumber;
+  const { name, label } = readOnePieceName(card.card_name, externalId, promo);
   return {
     game: 'onepiece',
     externalId,
-    name: card.card_name,
-    nameEn: card.card_name,
+    // The binder shows the version next to the name; the plain name stays for prices and scanner.
+    name: label === 'Normale' ? name : `${name} (${label})`,
+    nameEn: name,
     language: 'en',
     setName: card.set_name,
-    setId: card.set_id,
-    setCode: card.set_id,
+    // Promos carry the set of the card they reprint: they are a set of their own.
+    setId: promo ? 'promo' : card.set_id,
+    setCode: promo ? 'Promo' : card.set_id,
     collectorNumber,
     collectorNumberLabel: collectorNumber || undefined,
     imageUrl: card.card_image,
@@ -119,8 +160,30 @@ function mapCard(card: OptcgApiCard): CatalogCard {
     rarity: card.rarity,
     colors: card.card_color ? card.card_color.split(/[\s/]+/).filter(Boolean) : undefined,
     typeLine: [card.card_type, card.sub_types].filter(Boolean).join(' · ') || undefined,
-    printsSearchUrl: collectorNumber ? `${API_ROOT}/sets/card/${encodeURIComponent(collectorNumber)}/` : undefined,
+    finishLabel: label,
   };
+}
+
+/** Every printing of a card code, loading the catalog the first time. */
+export async function onePiecePrintings(code: string): Promise<CatalogPrinting[]> {
+  return (await loadCatalog()).get(code) ?? [];
+}
+
+/** "don", "don!!", "don luffy", but not "donquixote". */
+const DON_QUERY = /^don(?:!+\s*|\s+|$)(.*)$/;
+
+/** One result per DON!! artwork, showing the version that has all the words ("luffy gold"). */
+function searchDon(catalog: Catalog, words: string[]): CatalogCard[] {
+  return [...catalog.entries()].filter(([key]) => key.startsWith(DON_KEY)).flatMap(([, printings]) => {
+    const has = (text: string) => words.every((word) => normalizeText(text).includes(word));
+    if (has(printings[0].nameEn ?? '')) {
+      const first = printings.find((p) => p.finishLabel === 'Normale') ?? printings[0];
+      return [{ ...first, name: first.nameEn ?? first.name }];
+    }
+    const match = printings.find((p) => has(`${p.name} ${p.setName ?? ''}`));
+    return match ? [match] : [];
+    // The list then shows the set under the name, instead of "DON!!" twice.
+  }).map((card) => ({ ...card, typeLine: undefined })).sort((left, right) => left.name.localeCompare(right.name));
 }
 
 /** One Piece via OPTCG API. Cards are printed in English (no Italian edition exists). */
@@ -128,53 +191,29 @@ export const onepieceProvider: CardCatalogProvider = {
   game: 'onepiece',
   source: 'optcgapi',
   label: 'OPTCG API',
-  searchHint: 'Nome inglese o codice, es. Luffy o OP01-024',
+  searchHint: 'Nome inglese o codice, es. Luffy o OP01-024. Per le DON!!: “DON” o “DON Luffy”',
+  // All the DON!! artworks can be browsed: they have no code to search for.
+  resultLimit: (query) => (DON_QUERY.test(normalizeText(query)) ? 200 : undefined),
   async search(query: string, signal?: AbortSignal): Promise<CatalogCard[]> {
-    const trimmedQuery = query.trim();
-    if (trimmedQuery.length < 2) return [];
-    const cacheKey = trimmedQuery.toLocaleLowerCase();
-    const cached = searchCache.get(cacheKey) ?? await readPersistentCache<CatalogCard[]>(`optcgapi:search:${cacheKey}`);
-    if (cached && Array.isArray(cached.data)) {
-      searchCache.set(cacheKey, cached);
-      return cached.data;
-    }
-
-    const apiCards = await loadCatalog();
+    const wanted = normalizeText(query);
+    if (wanted.length < 2) return [];
+    const catalog = await loadCatalog();
     if (signal?.aborted) return [];
-    const normalizedQuery = trimmedQuery.toLocaleLowerCase();
-    const matches = apiCards
-      .filter((card) => card.card_name.toLocaleLowerCase().includes(normalizedQuery) || card.card_set_id?.toLocaleLowerCase().includes(normalizedQuery))
-      .sort((left, right) => {
-        const leftName = left.card_name.toLocaleLowerCase();
-        const rightName = right.card_name.toLocaleLowerCase();
-        return Number(!leftName.startsWith(normalizedQuery)) - Number(!rightName.startsWith(normalizedQuery));
+    const don = wanted.match(DON_QUERY);
+    const dons = searchDon(catalog, (don ? don[1] : wanted).split(/\s+/).filter(Boolean));
+    // One result per card: set and version are chosen on its sheet.
+    const cards = [...catalog.entries()]
+      .filter(([key]) => !key.startsWith(DON_KEY))
+      .map(([, printings]) => {
+        const first = printings.find((p) => p.finishLabel === 'Normale') ?? printings[0];
+        return { ...first, name: first.nameEn ?? first.name };
       })
-      .map(mapCard);
-    const entry = { expiresAt: Date.now() + CACHE_DURATION, data: matches };
-    searchCache.set(cacheKey, entry);
-    await writePersistentCache(`optcgapi:search:${cacheKey}`, entry);
-    return matches;
+      .filter((card) => normalizeText(card.name).includes(wanted) || normalizeText(card.collectorNumber).includes(wanted))
+      .sort((left, right) => Number(!normalizeText(left.name).startsWith(wanted)) - Number(!normalizeText(right.name).startsWith(wanted)));
+    return don ? [...dons, ...cards] : [...cards, ...dons];
   },
-  async getPrintings(card: CatalogCard, signal?: AbortSignal): Promise<CatalogPrinting[]> {
-    // A card reopened from the binder has no prints URL: rebuild it from the card code.
-    const printsUrl = card.printsSearchUrl
-      ?? (card.collectorNumber ? `${API_ROOT}/sets/card/${encodeURIComponent(card.collectorNumber)}/` : undefined);
-    if (!printsUrl) return [card];
-    const cacheKey = printsUrl;
-    const cached = printingCache.get(cacheKey) ?? await readPersistentCache<CatalogPrinting[]>(`optcgapi:printings:${encodeURIComponent(cacheKey)}`);
-    if (cached && Array.isArray(cached.data)) {
-      printingCache.set(cacheKey, cached);
-      return cached.data;
-    }
-
-    await waitForRequestSlot();
-    const printings = await requestJson<OptcgApiCard[]>(printsUrl);
-    if (signal?.aborted) return [];
-    const cards = printings.map(mapCard);
-    const resolved = cards.length ? cards : [card];
-    const entry = { expiresAt: Date.now() + CACHE_DURATION, data: resolved };
-    printingCache.set(cacheKey, entry);
-    await writePersistentCache(`optcgapi:printings:${encodeURIComponent(cacheKey)}`, entry);
-    return resolved;
+  async getPrintings(card: CatalogCard): Promise<CatalogPrinting[]> {
+    const printings = await onePiecePrintings(card.collectorNumber ?? donKey(card.nameEn ?? card.name));
+    return printings.length ? printings : [card];
   },
 };

@@ -76,7 +76,9 @@ export function bestPrinting(game: GameId, printings: CatalogPrinting[], wanted:
   let best: CatalogPrinting | undefined;
   let bestScore = -1;
   for (const printing of printings) {
-    const score = (printing.externalId === wanted.externalId ? 8 : 0)
+    // One Piece image ids repeat across sets: the id alone does not say which printing was saved.
+    const sameSet = game !== 'onepiece' || !wanted.setName || printing.setName === wanted.setName;
+    const score = (printing.externalId === wanted.externalId && sameSet ? 8 : 0)
       + (storedExternalId(game, printing.externalId) === wantedId ? 4 : 0)
       + (sameNumber(printing.collectorNumberLabel ?? printing.collectorNumber, wantedNumber) && printing.setName === wanted.setName ? 2 : 0)
       + (wanted.language && printing.language === wanted.language ? 1 : 0)

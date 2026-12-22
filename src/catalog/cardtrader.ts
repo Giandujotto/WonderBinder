@@ -2,7 +2,9 @@ import { Platform } from 'react-native';
 import * as SecureStore from 'expo-secure-store';
 import type { BinderCard } from '../db/cards';
 import { cached, inBatches, readCached, writeCached } from './cache';
-import { artOf, closestOffer, looksAlternate, normalize, numberKey, type PriceMatch } from './offers';
+import { getCardmarketPrices } from './cardmarket';
+import { isAlternateLabel, isDonName, sameDon } from './onepieceVersions';
+import { artOf, closestOffer, farAboveMarket, findExpansion, isTokenSet, looksAlternate, normalize, numberKey, tokenNumberKey, type PriceMatch } from './offers';
 
 export type { PriceMatch } from './offers';
 
@@ -90,6 +92,9 @@ function gameMatches(gameId: string, gameName: unknown): boolean {
 
 /** CardTrader names cards in English; the binder shows the Italian name when there is one. */
 function nameMatches(blueprint: ApiRecord, card: BinderCard): boolean {
+  if (card.game === 'onepiece' && isDonName(card.name)) {
+    return [blueprint.name, `${blueprint.name ?? ''} ${blueprint.version ?? ''}`].some((offered) => sameDon(String(offered ?? ''), card));
+  }
   const name = normalize(blueprint.name);
   return [card.nameEn, card.name].some((candidate) => candidate && normalize(candidate) === name);
 }
@@ -116,9 +121,21 @@ const imageCacheKey = (card: BinderCard) => `cardtrader:image:v1:${card.external
 
 /** Everything the closest offer depends on: a change to the copy asks CardTrader again. */
 function priceCacheKey(card: BinderCard) {
-  return ['cardtrader:price:v1', card.game, card.externalId ?? normalize(card.nameEn ?? card.name), card.setName, card.collectorNumber, card.rarity, card.language, card.condition, card.foil ? 1 : 0]
+  return ['cardtrader:price:v2', card.game, card.externalId ?? normalize(card.nameEn ?? card.name), card.setName, card.collectorNumber, card.rarity, card.language, card.condition, card.foil ? 1 : 0]
     .map((part) => part ?? '')
     .join(':');
+}
+
+/** Offers of one blueprint in the copy's language and finish; empty when the request fails. */
+async function blueprintOffers(blueprintId: string, card: BinderCard, headers: Record<string, string>): Promise<ApiRecord[]> {
+  const params = new URLSearchParams({ blueprint_id: blueprintId, foil: String(card.foil) });
+  if (card.language) params.set('language', card.language);
+  try {
+    const response = await fetch(`${CARDTRADER_API_BASE}/marketplace/products?${params.toString()}`, { headers });
+    return response.ok ? responseItems(await response.json()) : [];
+  } catch {
+    return [];
+  }
 }
 
 export type CardTraderResult = {
@@ -152,15 +169,7 @@ export async function getCardTraderPrices(cards: BinderCard[]): Promise<CardTrad
     const game = catalog.games.find((item) => gameMatches(card.game, item.name) || gameMatches(card.game, item.display_name));
     const gameId = Number(game?.id);
     if (!Number.isFinite(gameId)) continue;
-    const setName = normalize(card.setName);
-    const expansions = catalog.expansions.filter((item) => Number(item.game_id) === gameId);
-    // Exact name or code first: "Dominaria" must not land on "Dominaria United".
-    const expansion = expansions.find((item) => normalize(item.name) === setName || normalize(item.code) === setName)
-      ?? (setName.length >= 5
-        ? expansions
-          .filter((item) => normalize(item.name).includes(setName) || setName.includes(normalize(item.name)))
-          .sort((a, b) => Math.abs(normalize(a.name).length - setName.length) - Math.abs(normalize(b.name).length - setName.length))[0]
-        : undefined);
+    const expansion = findExpansion(catalog.expansions.filter((item) => Number(item.game_id) === gameId), card.setName);
     const expansionId = Number(expansion?.id);
     if (!Number.isFinite(expansionId)) continue;
     groups.set(expansionId, [...(groups.get(expansionId) ?? []), card]);
@@ -201,6 +210,9 @@ export async function getCardTraderPrices(cards: BinderCard[]): Promise<CardTrad
         return kept.length ? kept : ids;
       };
 
+      // Reference for spotting offers out of the market (cached, Magic only).
+      const market = await getCardmarketPrices(expansionCards.filter((card) => card.game === 'magic'));
+
       for (const card of expansionCards) {
         // Magic: the Scryfall id identifies the printing, but CardTrader links the English one, so an
         // Italian copy falls back to name and collector number.
@@ -211,11 +223,12 @@ export async function getCardTraderPrices(cards: BinderCard[]): Promise<CardTrad
           .map((blueprint) => String(blueprint.id));
         // Same name in several versions (alternate art, promos, rarities): narrow down by number, then rarity.
         if (blueprintIds.length > 1 && card.collectorNumber) {
-          const wanted = numberKey(card.collectorNumber);
+          const keyOf = isTokenSet(card.setName) ? tokenNumberKey : numberKey;
+          const wanted = keyOf(card.collectorNumber);
           blueprintIds = narrow(blueprintIds, (blueprint, products) => {
-            const own = numberKey(propertyEnding(blueprint?.fixed_properties, 'collector_number') ?? blueprint?.collector_number);
+            const own = keyOf(propertyEnding(blueprint?.fixed_properties, 'collector_number') ?? blueprint?.collector_number);
             if (own) return own === wanted;
-            return products.some((product) => numberKey(propertyEnding(propertiesOf(product), 'collector_number')) === wanted);
+            return products.some((product) => keyOf(propertyEnding(propertiesOf(product), 'collector_number')) === wanted);
           });
         }
         if (blueprintIds.length > 1 && card.rarity) {
@@ -232,7 +245,22 @@ export async function getCardTraderPrices(cards: BinderCard[]): Promise<CardTrad
           const byArt = blueprintIds.filter((id) => looksAlternate(blueprintById.get(id)) === alternate);
           if (byArt.length) blueprintIds = byArt;
         }
-        result[card.id] = closestOffer(card, blueprintIds.flatMap(productsOf));
+        // Alternate arts share code and rarity with the ordinary card, at very different prices.
+        if (card.game === 'onepiece' && blueprintIds.length > 1) {
+          const alternate = isAlternateLabel(card.name);
+          const byArt = blueprintIds.filter((id) => looksAlternate(blueprintById.get(id)) === alternate);
+          if (byArt.length) blueprintIds = byArt;
+        }
+        // DON!! cards have no number to tell them apart: no price rather than another artwork's.
+        if (card.game === 'onepiece' && isDonName(card.name) && blueprintIds.length > 1) blueprintIds = [];
+        const offers = blueprintIds.flatMap(productsOf);
+        result[card.id] = closestOffer(card, offers);
+        // Suspiciously dear: the list of the whole set may miss offers, so ask for this card alone.
+        const first = result[card.id];
+        if (first && farAboveMarket(card, first.price, market[card.id])) {
+          for (const id of blueprintIds) offers.push(...await blueprintOffers(id, card, headers));
+          result[card.id] = closestOffer(card, offers);
+        }
         await writeCached(priceCacheKey(card), result[card.id], PRICE_TTL);
         if (card.game === 'yugioh' && card.externalId) {
           // Only an unambiguous match: a wrong picture is worse than the usual one.

@@ -39,3 +39,15 @@ describe('card versions', () => {
     expect(onlyFoil(undefined)).toBeNull();
   });
 });
+
+describe('Magic versions', () => {
+  it('keeps one version per number when only the English printing is marked', () => {
+    const base = { game: 'magic' as const, name: 'Prosperous Thief', setCode: 'NEO', collectorNumber: '336' };
+    const versions = versionsOf([
+      { ...base, externalId: 'it', language: 'it', finishLabel: 'IT · Normale/Foil' },
+      { ...base, externalId: 'en', language: 'en', finishLabel: 'EN · Normale/Foil · Variante' },
+    ]);
+    expect(versions).toHaveLength(1);
+    expect(versions[0].label).toBe('#336 · Normale/Foil · Variante');
+  });
+});

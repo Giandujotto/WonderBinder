@@ -1,5 +1,5 @@
 import { describe, expect, it } from '@jest/globals';
-import { collectorNumbers, nameMatches, readMagicExtraKind, readMagicSetLine, readsAsToken, readOnePieceCode, readYugiohCode } from '../scanner/codes';
+import { collectorNumbers, nameMatches, readMagicExtraKind, readMagicSetLine, readsAsToken, lookAlikeKey, matchYugiohSet, matchYugiohTail, readOnePieceCode, readYugiohCodes } from '../scanner/codes';
 import type { OcrLine } from '../scanner/ocr';
 
 const line = (text: string, top: number, left = 10, height = 12): OcrLine => ({ text, top, left, height });
@@ -61,9 +61,32 @@ describe('Magic tokens and emblems', () => {
 
 describe('Yu-Gi-Oh!', () => {
   it('reads set, region, number and language', () => {
-    expect(readYugiohCode('MAMS-IT040')).toEqual({ set: 'MAMS', region: 'IT', number: '040', language: 'it' });
-    expect(readYugiohCode('LOB-005')).toEqual({ set: 'LOB', region: '', number: '005', language: undefined });
-    expect(readYugiohCode('MAMS - EN O4O')?.number).toBe('040');
+    expect(readYugiohCodes('MAMS-IT040')[0]).toMatchObject({ set: 'MAMS', region: 'IT', number: '040', language: 'it' });
+    expect(readYugiohCodes('LOB-005')[0]).toMatchObject({ set: 'LOB', region: '', number: '005', language: undefined });
+    expect(readYugiohCodes('MAMS - EN O4O')[0]?.number).toBe('040');
+    expect(readYugiohCodes('co-linkata quando questo effetto')).toEqual([]);
+  });
+  it('finds the real code behind OCR mistakes', () => {
+    const sets = ['RA01', 'RA02', 'BLMR', 'GEIM', 'DIFO', 'LAVD', 'LOB'];
+    const byLook = new Map(sets.map((set) => [lookAlikeKey(set), set]));
+    const tails = ['EN043', 'IT043', 'IT048', 'ITS02', 'ITL23', '005'];
+    const real = (text: string) => {
+      for (const code of readYugiohCodes(text)) {
+        const set = matchYugiohSet(code.set, new Set(sets), byLook);
+        const tail = set && matchYugiohTail(code, tails);
+        if (tail) return `${set}-${tail}`;
+      }
+      return null;
+    };
+    for (const text of ['RA01-IT043', 'RAO1-IT043', 'RA0I-IT043', 'RAOI-ITO43', 'RA01-1T043', 'RA01-lT043', 'RA01 IT043', 'RA01-IT043 LINK', 'K RA01-IT043', 'LINK-3 RA01-IT043']) expect(real(text)).toBe('RA01-IT043');
+    expect(real('GE1M-IT043')).toBe('GEIM-IT043');
+    expect(real('DIF0-IT043')).toBe('DIFO-IT043');
+    expect(real('LAVD-ITS02')).toBe('LAVD-ITS02');
+    expect(real('LAVD-ITL23')).toBe('LAVD-ITL23');
+    expect(real('LOB-005 LINK')).toBe('LOB-005');
+    expect(real('RA01-DE043')).toBe('RA01-IT043');
+    expect(real('XXXX-IT043')).toBeNull();
+    expect(real('RA01-IT999')).toBeNull();
   });
 });
 

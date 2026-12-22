@@ -14,6 +14,9 @@ export const GAMES = [
 export type GameId = (typeof GAMES)[number]['id'];
 export type Game = (typeof GAMES)[number];
 
+/** What a game looks like in lists, also for games announced but without a binder yet. */
+export type GameLook = Record<'label' | 'fullLabel' | 'shortLabel' | 'color' | 'surface' | 'border' | 'symbol', string>;
+
 export function getGame(id: string | undefined): Game {
   return GAMES.find((game) => game.id === id) ?? GAMES[0];
 }

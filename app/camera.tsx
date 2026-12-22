@@ -8,24 +8,25 @@ import { confirmAction, notify } from '../src/dialogs';
 import { getGame } from '../src/db/cards';
 import { CardArt } from '../src/components/ui';
 import { normalizeText } from '../src/catalog/cache';
-import type { OcrLine } from '../src/scanner/ocr';
+import type { ScanRead } from '../src/scanner/ocr';
 import { LiveScanner, useScannerPermission, ZOOM_FACTORS } from '../src/scanner/LiveScanner';
+import { onePiecePrintings } from '../src/catalog/onepiece';
 import { identifyCard } from '../src/scanner/identify';
-import { clearScannedCards, peekScannedCards, setScannedCards, type ScannedCard } from '../src/scanner/session';
+import { clearScannedCards, moveCopy, peekScannedCards, readRank, setScannedCards, type ScannedCard } from '../src/scanner/session';
 import { colors, radius } from '../src/theme';
 
 const SCAN_HINTS = {
   magic: 'Leggo il codice in basso a sinistra (numero e “DMU • IT”): da lì ristampa e lingua.',
   yugioh: 'Leggo il codice del set sotto l’illustrazione, es. MAMS-IT040.',
-  onepiece: 'Leggo il codice in basso a destra, es. OP01-024.',
+  onepiece: 'Leggo il codice in basso a destra, es. OP01-024, e la stellina ★ delle arti alternative.',
   pokemon: 'Leggo il nome in alto: tieni la carta dritta e ben illuminata.',
 } as const;
 
 /**
- * Where the game prints a code, a card read only by its name has no certain printing: the scanner
- * keeps looking for the code for this many reads before it settles for the name.
+ * Where the game prints a code, a card read only by its name (or without its number) has no certain
+ * printing: the scanner keeps looking for the code for this many reads before it settles.
  */
-const NAME_ONLY_READS = 4;
+const UNSURE_READS = 4;
 /**
  * A card counts as a new copy only after the frame was empty for this many reads and this long:
  * the video gives several reads a second, and blurry frames come and go while the card stays put.
@@ -93,7 +94,14 @@ export default function CameraScreen() {
    * and then the right card again must not add copies of either.
    */
   const presentKeys = useRef(new Set<string>());
+  /** One Piece: the version counted for each code in the frame, corrected if a star shows up later. */
+  const presentVersions = useRef(new Map<string, { key: string; marked: boolean }>());
   const mounted = useRef(true);
+
+  // The One Piece catalog is loaded whole: ready before the first card.
+  useEffect(() => {
+    if (game.id === 'onepiece') void onePiecePrintings('').catch(() => undefined);
+  }, [game.id]);
 
   useEffect(() => {
     runningRef.current = running;
@@ -104,15 +112,19 @@ export default function CameraScreen() {
     setCards(next);
   };
 
-  const readLines = useCallback(async (lines: OcrLine[]) => {
-    const result = await identifyCard(db, game.id, lines);
+  const readLines = useCallback(async (read: ScanRead) => {
+    const result = await identifyCard(db, game.id, read);
     if (result.kind !== 'card') {
-      pendingRead.current = '';
-      pendingCount.current = 0;
       emptyReads.current += 1;
+      // A blurred frame between two good reads does not start the count again.
+      if (emptyReads.current >= EMPTY_READS_TO_REARM) {
+        pendingRead.current = '';
+        pendingCount.current = 0;
+      }
       if (emptyReads.current >= EMPTY_READS_TO_REARM && Date.now() - lastCardAt.current >= EMPTY_MS_TO_REARM) {
         lastKey.current = '';
         presentKeys.current.clear();
+        presentVersions.current.clear();
       }
       return 'nothing' as const;
     }
@@ -123,28 +135,51 @@ export default function CameraScreen() {
     // Foil and non-foil copies are two entries too.
     const foil = result.foil === true;
     const key = `${result.card.externalId}:${language ?? ''}${foil ? ':foil' : ''}`;
-    // Already counted and still in front of the camera: nothing to check again.
-    if (key === lastKey.current || presentKeys.current.has(key)) return 'same' as const;
-    const nameOnly = result.via === 'name' && game.id !== 'pokemon';
+    // Unsure which printing: read by name, or with the set but not the number.
+    const unsure = readRank(result) < 2 && game.id !== 'pokemon';
+    // The same card, still in front of the camera, already in the list from a read that was not exact.
+    const earlier = cardsRef.current.filter((item) => presentKeys.current.has(item.key) && sameCard(item.card, result.card));
+    const lessExact = earlier.find((item) => readRank(item) < readRank(result));
+    if (!lessExact) {
+      // Already counted and still in front of the camera: nothing to check again.
+      if (key === lastKey.current || presentKeys.current.has(key)) return 'same' as const;
+      // A blurred read of a card already counted, not another copy.
+      if (unsure && earlier.length > 0) return 'same' as const;
+    }
+    // The same code in another version, card never moved: the star comes and goes with focus and glare.
+    // Seen once it counts, so it only corrects an ordinary version already found.
+    const counted = result.version && presentVersions.current.get(result.version.code);
+    if (counted && (counted.marked || !result.version?.marked)) return 'same' as const;
+    const checkVersion = result.version ? !result.version.certain : result.checkVersion;
     // A different card while one is still in the frame is more likely a misread than a swap.
-    const needed = Math.max(nameOnly ? NAME_ONLY_READS : result.confirm ? 2 : 1, presentKeys.current.size > 0 ? 2 : 1);
-    pendingCount.current = pendingRead.current === key ? pendingCount.current + 1 : 1;
-    pendingRead.current = key;
-    if (pendingCount.current < needed) return nameOnly ? ('looking-for-code' as const) : ('checking' as const);
+    const needed = Math.max(unsure ? UNSURE_READS : result.confirm ? 2 : 1, presentKeys.current.size > 0 ? 2 : 1);
+    // Unsure reads of a card count together, whether the set was read or not.
+    const pendingKey = unsure ? `unsure:${normalizeText(result.card.nameEn ?? result.card.name)}` : key;
+    pendingCount.current = pendingRead.current === pendingKey ? pendingCount.current + 1 : 1;
+    pendingRead.current = pendingKey;
+    if (pendingCount.current < needed) return unsure ? ('looking-for-code' as const) : ('checking' as const);
     pendingRead.current = '';
     pendingCount.current = 0;
     const name = result.card.nameIt ?? result.card.name;
-    const detail = [result.card.setCode ?? result.card.collectorNumber, language?.toUpperCase(), foil ? 'foil' : null].filter(Boolean).join(' · ');
+    const printed = game.id === 'magic' ? [result.card.setCode, result.card.collectorNumber].filter(Boolean).join(' ') : result.card.setCode ?? result.card.collectorNumber;
+    const entry: ScannedCard = {
+      key, card: result.card, via: result.via, quantity: 1, checkVersion, guessed: result.guessed, ...(foil ? { foil } : {}), ...(language ? { language } : {}),
+    };
+    const detail = [printed, language?.toUpperCase(), foil ? 'foil' : null].filter(Boolean).join(' · ');
 
-    // The card in front of the camera was taken by its name and now its code is read: same copy, exact printing.
-    const byName = cardsRef.current.find((item) => item.key === lastKey.current && item.via === 'name');
-    if (result.via === 'code' && byName && sameCard(byName.card, result.card)) {
-      const merged = cardsRef.current.find((item) => item.key === key);
-      updateCards(
-        merged
-          ? cardsRef.current.filter((item) => item !== byName).map((item) => (item === merged ? { ...item, quantity: item.quantity + byName.quantity } : item))
-          : cardsRef.current.map((item) => (item === byName ? { ...item, key, card: result.card, via: 'code', foil, ...(language ? { language } : {}) } : item)),
-      );
+    if (result.version) presentVersions.current.set(result.version.code, { key, marked: result.version.marked });
+    if (counted) {
+      // One copy moves from the ordinary version to the one with the star.
+      updateCards(moveCopy(cardsRef.current, counted.key, entry));
+      lastKey.current = key;
+      presentKeys.current.add(key);
+      if (mounted.current) setStatus({ kind: 'found', text: `Versione trovata: ${name}` });
+      return 'found' as const;
+    }
+
+    // The card in front of the camera was not exact and now its code is read: same copy, right printing.
+    if (lessExact) {
+      updateCards(moveCopy(cardsRef.current, lessExact.key, entry));
       lastKey.current = key;
       presentKeys.current.add(key);
       if (mounted.current) setStatus({ kind: 'found', text: `Ristampa trovata: ${name}${detail ? ` (${detail})` : ''}` });
@@ -161,8 +196,8 @@ export default function CameraScreen() {
       if (mounted.current) setStatus({ kind: 'found', text: `${name} · ${quantity} copie` });
       return 'found' as const;
     }
-    updateCards([{ key, card: result.card, via: result.via, quantity: 1, ...(foil ? { foil } : {}), ...(language ? { language } : {}) }, ...cardsRef.current]);
-    const text = result.via === 'name' ? `Trovata dal nome: ${name} · set da controllare` : `Trovata: ${name}${detail ? ` (${detail})` : ''}`;
+    updateCards([entry, ...cardsRef.current]);
+    const text = result.via === 'name' ? `Trovata dal nome: ${name} · set da controllare` : result.guessed ? `Trovata: ${name} · versione da controllare` : `Trovata: ${name}${detail ? ` (${detail})` : ''}`;
     if (mounted.current) setStatus({ kind: 'found', text });
     return 'found' as const;
   }, [db, game.id]);
@@ -170,16 +205,16 @@ export default function CameraScreen() {
   /** One text at a time: while a card is being identified, newer texts are skipped. */
   const busy = useRef(false);
   const lastText = useRef({ text: '', at: 0 });
-  const onLines = useCallback((lines: OcrLine[]) => {
+  const onRead = useCallback((read: ScanRead) => {
     if (busy.current || !runningRef.current || !mounted.current) return;
-    const text = lines.map((line) => line.text).join('\n');
+    const text = read.lines.map((line) => line.text).join('\n');
     const now = Date.now();
     if (text === lastText.current.text && now - lastText.current.at < SAME_TEXT_MS) return;
     lastText.current = { text, at: now };
     busy.current = true;
     void (async () => {
       try {
-        const outcome = await readLines(lines);
+        const outcome = await readLines(read);
         if (!mounted.current || !runningRef.current) return;
         if (outcome === 'found') vibrateFound();
         if (outcome === 'checking') setStatus({ kind: 'reading', text: 'Verifico… tieni ferma la carta' });
@@ -270,7 +305,8 @@ export default function CameraScreen() {
         active={running}
         torch={torch}
         zoomStep={zoomStep}
-        onLines={onLines}
+        findStar={game.id === 'onepiece'}
+        onRead={onRead}
         onReady={() => setCameraReady(true)}
         onUnavailable={onUnavailable}
       />
@@ -302,39 +338,44 @@ export default function CameraScreen() {
         </View>
 
         <View style={styles.frameArea} pointerEvents="none">
+          {/* Above the frame: below it, it would cover the code printed at the bottom of the card. */}
+          <View style={styles.statusPill}>
+            {running && status.kind !== 'found' ? <ActivityIndicator size="small" color={game.color} /> : null}
+            <Text style={[styles.statusText, { color: statusColor }]} numberOfLines={1}>{running ? status.text : 'In pausa'}</Text>
+          </View>
           <View style={[styles.scanFrame, { borderColor: status.kind === 'found' ? game.color : '#FFFFFF88' }]}>
             <View style={[styles.corner, styles.cornerTL, { borderColor: game.color }]} />
             <View style={[styles.corner, styles.cornerTR, { borderColor: game.color }]} />
             <View style={[styles.corner, styles.cornerBL, { borderColor: game.color }]} />
             <View style={[styles.corner, styles.cornerBR, { borderColor: game.color }]} />
           </View>
-          <View style={styles.statusPill}>
-            {running && status.kind !== 'found' ? <ActivityIndicator size="small" color={game.color} /> : null}
-            <Text style={[styles.statusText, { color: statusColor }]} numberOfLines={1}>{running ? status.text : 'In pausa'}</Text>
-          </View>
         </View>
 
         <View style={styles.bottomPanel}>
-          <Text style={styles.hintText}>{SCAN_HINTS[game.id]} Più copie? Togli la carta dall’inquadratura e rimettila.</Text>
-          {cards.length > 0 && (
-            <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.found}>
-              {cards.map((item) => (
-                <View key={item.key} style={styles.foundCard}>
-                  <CardArt uri={item.card.thumbnailUrl ?? item.card.imageUrl} game={game} width={58} />
-                  <Text style={styles.foundName} numberOfLines={1}>{item.card.nameIt ?? item.card.name}</Text>
-                  <View style={styles.foundActions}>
-                    <Pressable onPress={() => (item.quantity > 1 ? changeQuantity(item.key, -1) : remove(item.key))} hitSlop={6} accessibilityLabel="Togli una copia">
-                      <Text style={styles.foundAction}>{item.quantity > 1 ? '−' : '×'}</Text>
-                    </Pressable>
-                    <Text style={styles.foundQty}>{item.quantity}</Text>
-                    <Pressable onPress={() => changeQuantity(item.key, 1)} hitSlop={6} accessibilityLabel="Aggiungi una copia">
-                      <Text style={styles.foundAction}>+</Text>
-                    </Pressable>
+          {/* Same height with and without cards, so the frame does not move when the first one is found. */}
+          <View style={styles.foundArea}>
+            {cards.length === 0 ? (
+              <Text style={styles.hintText}>{SCAN_HINTS[game.id]} Più copie? Togli la carta dall’inquadratura e rimettila.</Text>
+            ) : (
+              <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.found}>
+                {cards.map((item) => (
+                  <View key={item.key} style={styles.foundCard}>
+                    <CardArt uri={item.card.thumbnailUrl ?? item.card.imageUrl} game={game} width={58} />
+                    <Text style={styles.foundName} numberOfLines={1}>{item.card.nameIt ?? item.card.name}</Text>
+                    <View style={styles.foundActions}>
+                      <Pressable onPress={() => (item.quantity > 1 ? changeQuantity(item.key, -1) : remove(item.key))} hitSlop={6} accessibilityLabel="Togli una copia">
+                        <Text style={styles.foundAction}>{item.quantity > 1 ? '−' : '×'}</Text>
+                      </Pressable>
+                      <Text style={styles.foundQty}>{item.quantity}</Text>
+                      <Pressable onPress={() => changeQuantity(item.key, 1)} hitSlop={6} accessibilityLabel="Aggiungi una copia">
+                        <Text style={styles.foundAction}>+</Text>
+                      </Pressable>
+                    </View>
                   </View>
-                </View>
-              ))}
-            </ScrollView>
-          )}
+                ))}
+              </ScrollView>
+            )}
+          </View>
           <View style={styles.controls}>
             <Pressable onPress={() => setRunning(!running)} disabled={!cameraReady} style={({ pressed }) => [styles.pauseButton, pressed && styles.pressed]}>
               <Text style={styles.pauseText}>{running ? 'Pausa' : 'Riprendi'}</Text>
@@ -370,11 +411,12 @@ const styles = StyleSheet.create({
   cornerTR: { right: -1, top: -1, borderBottomWidth: 0, borderLeftWidth: 0, borderTopRightRadius: 12 },
   cornerBL: { left: -1, bottom: -1, borderTopWidth: 0, borderRightWidth: 0, borderBottomLeftRadius: 12 },
   cornerBR: { right: -1, bottom: -1, borderTopWidth: 0, borderLeftWidth: 0, borderBottomRightRadius: 12 },
-  statusPill: { flexDirection: 'row', alignItems: 'center', gap: 8, maxWidth: 300, marginTop: 14, backgroundColor: '#14151AE8', paddingHorizontal: 12, paddingVertical: 8, borderRadius: 999 },
+  statusPill: { flexDirection: 'row', alignItems: 'center', gap: 8, maxWidth: 300, marginBottom: 12, backgroundColor: '#14151AE8', paddingHorizontal: 12, paddingVertical: 8, borderRadius: 999 },
   statusText: { fontSize: 13, fontWeight: '800', flexShrink: 1 },
   bottomPanel: { paddingHorizontal: 18, paddingTop: 14, paddingBottom: 8, backgroundColor: '#14151AF0', borderTopWidth: 1, borderColor: '#FFFFFF1C' },
   hintText: { color: colors.textSecondary, fontSize: 13, lineHeight: 18, textAlign: 'center' },
-  found: { gap: 10, paddingTop: 12 },
+  foundArea: { minHeight: 136, justifyContent: 'center' },
+  found: { gap: 10 },
   foundCard: { width: 76, alignItems: 'center' },
   foundName: { color: colors.text, fontSize: 11, fontWeight: '700', marginTop: 4, maxWidth: 76 },
   foundActions: { flexDirection: 'row', alignItems: 'center', gap: 10, marginTop: 2 },

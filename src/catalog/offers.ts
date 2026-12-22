@@ -19,6 +19,33 @@ export function numberKey(value: unknown): string {
   return normalize(text).replace(/^0+/, '');
 }
 
+/** Scryfall keeps tokens in a set of their own ("Dominaria Tokens"); CardTrader in the set itself. */
+export const isTokenSet = (setName: string | null) => /\sTokens$/i.test(setName ?? '');
+
+/** Token number: "T15", "T 4/15" and "015" are all "15". */
+export function tokenNumberKey(value: unknown): string {
+  return numberKey(String(value ?? '').replace(/^\s*T\s*(?=\d)/i, ''));
+}
+
+/** CardTrader's expansion for a set name from our catalogs, among those of the same game. */
+export function findExpansion<T extends { name?: unknown; code?: unknown }>(expansions: T[], cardSet: string): T | undefined {
+  const plain = cardSet.replace(/\sTokens$/i, '');
+  // "Marvel Super Heroes Commander" is "Commander: Marvel Super Heroes" on CardTrader.
+  const commander = plain.match(/^(.+)\sCommander$/i);
+  const names = [normalize(cardSet), normalize(plain), ...(commander ? [normalize(`Commander ${commander[1]}`)] : [])];
+  // Exact name or code first: "Dominaria" must not land on "Dominaria United".
+  for (const name of names) {
+    const exact = expansions.find((item) => normalize(item.name) === name || normalize(item.code) === name);
+    if (exact) return exact;
+  }
+  const setName = normalize(plain);
+  if (setName.length < 5) return undefined;
+  const distance = (item: T) => Math.abs(normalize(item.name).length - setName.length);
+  return expansions
+    .filter((item) => normalize(item.name) && (normalize(item.name).includes(setName) || setName.includes(normalize(item.name))))
+    .sort((a, b) => distance(a) - distance(b))[0];
+}
+
 function productPrice(product: ApiRecord): number | null {
   const price = product.price;
   if (price && typeof price === 'object') {
@@ -111,6 +138,16 @@ export function closestOffer(card: BinderCard, products: ApiRecord[]): PriceMatc
     }
   }
   return best?.match ?? null;
+}
+
+/**
+ * True when an offer is far above the Cardmarket trend: often the only copy left for sale, at a price
+ * nobody pays. Only for Magic, whose trend refers to the exact printing (Yu-Gi-Oh! has one price for
+ * all printings), with the same finish, and not for Japanese copies, which can really cost more.
+ */
+export function farAboveMarket(card: BinderCard, price: number, market: { price: number | null; note?: string } | null | undefined): boolean {
+  if (card.game !== 'magic' || card.language === 'ja' || !market || market.price === null || market.note) return false;
+  return price > market.price * 2 && price - market.price >= 5;
 }
 
 /** Alternate artwork of a Yu-Gi-Oh! printing, from its id ("passcode:set:rarity:a2"); 1 for the usual one. */

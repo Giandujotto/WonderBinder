@@ -1,21 +1,24 @@
 import { useCallback, useEffect, useState } from 'react';
 import { useSQLiteContext } from 'expo-sqlite';
-import { ActivityIndicator, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
+import { ActivityIndicator, Pressable, ScrollView, StyleSheet, Switch, Text, TextInput, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { deleteCardTraderToken, getCardTraderToken, saveCardTraderToken, verifyCardTraderToken } from '../catalog/cardtrader';
 import { getYugiohIndexStatus, refreshYugiohIndex } from '../catalog/yugiohIndex';
 import { ScreenHeader, SectionLabel } from '../components/ui';
+import type { GameId } from '../db/cards';
+import { COMING_SOON, READY_GAMES, setGameVisible, useHiddenGames } from '../games';
 import { colors, radius, type } from '../theme';
 
-const SOURCES = [
-  { game: 'Magic', source: 'Scryfall', note: 'nomi italiani e inglesi, aggiornato' },
-  { game: 'Yu-Gi-Oh!', source: 'Indice mensile + YGOPRODeck', note: 'nomi italiani e inglesi, ricerca offline' },
-  { game: 'Pokémon', source: 'TCGdex', note: 'nomi italiani e inglesi, aggiornato' },
-  { game: 'One Piece', source: 'OPTCG API', note: 'solo inglese (non esiste edizione italiana)' },
-];
+const SOURCES: Record<GameId, { source: string; note: string }> = {
+  magic: { source: 'Scryfall', note: 'nomi italiani e inglesi, aggiornato' },
+  yugioh: { source: 'Indice mensile + YGOPRODeck', note: 'nomi italiani e inglesi, ricerca offline' },
+  pokemon: { source: 'TCGdex', note: 'nomi italiani e inglesi, aggiornato' },
+  onepiece: { source: 'OPTCG API', note: 'solo inglese (non esiste edizione italiana)' },
+};
 
 export default function SettingsScreen() {
   const db = useSQLiteContext();
+  const hiddenGames = useHiddenGames();
   const [token, setToken] = useState('');
   const [configured, setConfigured] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -81,21 +84,40 @@ export default function SettingsScreen() {
   return (
     <SafeAreaView style={styles.safeArea} edges={['top', 'bottom']}>
       <ScrollView contentContainerStyle={styles.content} keyboardShouldPersistTaps="handled">
-        <ScreenHeader eyebrow="IMPOSTAZIONI" title="Cataloghi e prezzi" />
+        <ScreenHeader eyebrow="IMPOSTAZIONI" title="Giochi e prezzi" />
 
-        <SectionLabel>CATALOGHI · GRATUITI, SENZA CHIAVI</SectionLabel>
+        <SectionLabel>GIOCHI</SectionLabel>
         <View style={styles.panel}>
-          {SOURCES.map((item, i) => (
-            <View key={item.game} style={[styles.sourceRow, i > 0 && styles.divider]}>
-              <Text style={styles.sourceGame}>{item.game}</Text>
-              <View style={styles.sourceCopy}>
-                <Text style={styles.sourceName}>{item.source}</Text>
-                <Text style={type.caption}>{item.note}</Text>
+          {hiddenGames && READY_GAMES.map((game, i) => {
+            const visible = !hiddenGames.has(game.id);
+            return (
+              <View key={game.id} style={[styles.sourceRow, i > 0 && styles.divider]}>
+                <View style={styles.sourceCopy}>
+                  <Text style={styles.sourceGame}>{game.label}</Text>
+                  <Text style={type.caption}>{SOURCES[game.id].source} · {SOURCES[game.id].note}</Text>
+                </View>
+                <Switch
+                  value={visible}
+                  // At least one game stays on.
+                  disabled={visible && READY_GAMES.filter((other) => !hiddenGames.has(other.id)).length === 1}
+                  onValueChange={(value) => void setGameVisible(game.id, value).catch(() => undefined)}
+                  trackColor={{ false: colors.borderStrong, true: game.color }}
+                  thumbColor={colors.text}
+                  accessibilityLabel={`Mostra ${game.label}`}
+                />
               </View>
+            );
+          })}
+          {hiddenGames && COMING_SOON.map((game) => (
+            <View key={game.id} style={[styles.sourceRow, styles.divider]}>
+              <Text style={[styles.sourceGame, styles.sourceCopy, styles.soon]}>{game.label}</Text>
+              <Text style={[type.caption, styles.soonLabel]}>Coming soon</Text>
             </View>
           ))}
         </View>
+        <Text style={[type.caption, styles.gamesNote]}>Un gioco spento sparisce da home, ricerca e valore totale. Le sue carte restano salvate e tornano quando lo riaccendi.</Text>
 
+        {hiddenGames && !hiddenGames.has('yugioh') && <>
         <SectionLabel style={styles.sectionGap}>INDICE YU-GI-OH!</SectionLabel>
         <View style={styles.panel}>
           <Text style={type.body}>
@@ -108,6 +130,7 @@ export default function SettingsScreen() {
           </Pressable>
           {indexStatus ? <Text style={styles.status}>{indexStatus}</Text> : null}
         </View>
+        </>}
 
         <SectionLabel style={styles.sectionGap}>PREZZI · CARDTRADER</SectionLabel>
         <View style={styles.panel}>
@@ -153,11 +176,13 @@ const styles = StyleSheet.create({
   content: { paddingHorizontal: 20, paddingBottom: 32, width: '100%', maxWidth: 620, alignSelf: 'center' },
   sectionGap: { marginTop: 26 },
   panel: { padding: 16, gap: 12, borderRadius: radius.lg, borderWidth: 1, borderColor: colors.border, backgroundColor: colors.surface },
-  sourceRow: { flexDirection: 'row', gap: 12, alignItems: 'flex-start' },
+  sourceRow: { flexDirection: 'row', gap: 12, alignItems: 'center' },
   divider: { borderTopWidth: 1, borderTopColor: colors.border, paddingTop: 12 },
-  sourceGame: { color: colors.text, fontSize: 14, fontWeight: '800', width: 86 },
+  sourceGame: { color: colors.text, fontSize: 15, fontWeight: '800' },
   sourceCopy: { flex: 1, gap: 2 },
-  sourceName: { color: colors.textSecondary, fontSize: 14, fontWeight: '700' },
+  soon: { color: colors.muted },
+  soonLabel: { fontWeight: '800' },
+  gamesNote: { marginTop: 10 },
   statusRow: { flexDirection: 'row', alignItems: 'center', gap: 8 },
   dot: { width: 9, height: 9, borderRadius: 5 },
   statusLabel: { color: colors.text, fontSize: 15, fontWeight: '800' },

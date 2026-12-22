@@ -1,5 +1,5 @@
 import { foldedPromoSets, promoVersions, regularVersion } from '../src/catalog/promos';
-import { onlyFoil, printingInLanguage, versionKeyOf, versionsOf } from '../src/catalog/versions';
+import { finishWithoutLanguage, onlyFoil, printingInLanguage, versionKeyOf, versionsOf } from '../src/catalog/versions';
 import { useEffect, useMemo, useState } from 'react';
 import { router, useLocalSearchParams } from 'expo-router';
 import { useSQLiteContext } from 'expo-sqlite';
@@ -25,10 +25,33 @@ type ReviewItem = {
   condition: string;
   language: string | null;
   foil: boolean;
+  /** Other versions look the same to the scanner: asks to check until one is chosen. */
+  checkVersion: boolean;
 };
 
 const setKeyOf = (printing: CatalogPrinting) => printing.setId ?? printing.setCode ?? printing.setName ?? printing.externalId;
 const numberOf = (printing: CatalogPrinting) => printing.collectorNumberLabel ?? printing.collectorNumber ?? '';
+
+/** "Kamigawa: Neon Dynasty (NEO)", the code only when the number does not already carry it. */
+const setLine = (printing: CatalogPrinting) => {
+  const code = printing.setCode && !numberOf(printing).toUpperCase().startsWith(printing.setCode.toUpperCase()) ? ` (${printing.setCode.toUpperCase()})` : '';
+  return printing.setName ? `${printing.setName}${code}` : printing.setCode ?? 'Set sconosciuto';
+};
+
+/** What tells this version from the others: number, language, rarity, variant or promo. */
+function versionLine(printing: CatalogPrinting, language: string | null) {
+  const number = numberOf(printing);
+  const variant = finishWithoutLanguage(printing).split(' · ').filter((part) => !/^(Normale|Foil|Etched)(\/|$)/.test(part));
+  const parts = [number && /^\d/.test(number) ? `#${number}` : number, language?.toUpperCase(), printing.rarity, ...variant];
+  return [...new Set(parts.filter(Boolean))].join(' · ');
+}
+
+const CHECK_VERSION_TEXT: Record<GameId, string> = {
+  magic: 'Numero non letto: tocca e controlla la versione',
+  yugioh: 'Più rarità con questo codice: tocca e scegli',
+  onepiece: 'Ha più versioni: tocca per controllare',
+  pokemon: 'Ha più versioni: tocca per controllare',
+};
 
 function toReviewItem(item: ScannedCard): ReviewItem {
   return {
@@ -40,6 +63,7 @@ function toReviewItem(item: ScannedCard): ReviewItem {
     condition: item.condition ?? 'Near Mint',
     language: item.language !== undefined ? item.language : item.card.language ?? null,
     foil: item.foil ?? false,
+    checkVersion: item.checkVersion ?? false,
   };
 }
 
@@ -68,7 +92,10 @@ export default function ScanReviewScreen() {
     const controller = new AbortController();
     provider.getPrintings(open.printing, controller.signal)
       .then((found) => update(open.key, () => ({ printings: found.length ? found : [open.printing] })))
-      .catch(() => update(open.key, () => ({ printings: [open.printing] })));
+      .catch(() => {
+        // Closed while loading: the versions are asked again when the card is reopened.
+        if (!controller.signal.aborted) update(open.key, () => ({ printings: [open.printing] }));
+      });
     return () => controller.abort();
     // eslint-disable-next-line react-hooks/exhaustive-deps -- reload only when another card is opened.
   }, [expanded, open?.printings, provider]);
@@ -95,7 +122,7 @@ export default function ScanReviewScreen() {
   const scanMore = () => {
     setScannedCards(game, items.map((item) => ({
       key: item.key, card: item.printing, via: item.via, quantity: item.quantity,
-      condition: item.condition, language: item.language, foil: item.foil,
+      condition: item.condition, language: item.language, foil: item.foil, checkVersion: item.checkVersion,
     })));
     router.replace({ pathname: '/camera', params: { game } });
   };
@@ -169,21 +196,21 @@ export default function ScanReviewScreen() {
               return (
                 <View key={item.key} style={[styles.item, item.via === 'name' && styles.itemUnsure, isOpen && { borderColor: currentGame.border }]}>
                   <Pressable onPress={() => { setExpanded(isOpen ? null : item.key); setOpenMenu(null); }} style={styles.itemTop} accessibilityRole="button">
-                    <CardArt uri={item.printing.thumbnailUrl ?? item.printing.imageUrl} game={currentGame} width={52} />
+                    <CardArt uri={item.printing.thumbnailUrl ?? item.printing.imageUrl} game={currentGame} width={76} />
                     <View style={styles.itemCopy}>
-                      <Text style={styles.itemName} numberOfLines={1}>{item.printing.nameIt ?? item.printing.name}</Text>
-                      <Text style={styles.itemMeta} numberOfLines={1}>
-                        {[item.printing.setName, numberOf(item.printing), item.language?.toUpperCase()].filter(Boolean).join(' · ')}
-                      </Text>
-                      <Text style={styles.itemMeta} numberOfLines={1}>
-                        {[CONDITIONS.find((c) => c.id === item.condition)?.short, foil ? 'Foil' : null].filter(Boolean).join(' · ')}
-                      </Text>
-                      {item.via === 'name' && <Text style={styles.unsure} numberOfLines={1}>Letta dal nome: tocca e scegli il set giusto</Text>}
-                    </View>
-                    <View style={styles.stepper}>
-                      <Pressable onPress={() => update(item.key, (i) => ({ quantity: Math.max(1, i.quantity - 1) }))} style={styles.stepperButton} accessibilityLabel="Togli una copia"><Text style={styles.stepperText}>−</Text></Pressable>
-                      <Text style={styles.stepperValue}>{item.quantity}</Text>
-                      <Pressable onPress={() => update(item.key, (i) => ({ quantity: Math.min(999, i.quantity + 1) }))} style={styles.stepperButton} accessibilityLabel="Aggiungi una copia"><Text style={styles.stepperText}>+</Text></Pressable>
+                      <Text style={styles.itemName}>{item.printing.nameIt ?? item.printing.name}</Text>
+                      <Text style={styles.itemSet}>{setLine(item.printing)}</Text>
+                      <Text style={styles.itemMeta}>{versionLine(item.printing, item.language)}</Text>
+                      {item.via === 'name' && <Text style={styles.unsure}>Letta dal nome: tocca e scegli il set giusto</Text>}
+                      {item.via === 'code' && item.checkVersion && <Text style={[styles.check, { color: currentGame.color }]}>{CHECK_VERSION_TEXT[game]}</Text>}
+                      <View style={styles.itemBottom}>
+                        <Text style={styles.itemMeta}>{[CONDITIONS.find((c) => c.id === item.condition)?.short, foil ? 'Foil' : null].filter(Boolean).join(' · ')}</Text>
+                        <View style={styles.stepper}>
+                          <Pressable onPress={() => update(item.key, (i) => ({ quantity: Math.max(1, i.quantity - 1) }))} style={styles.stepperButton} accessibilityLabel="Togli una copia"><Text style={styles.stepperText}>−</Text></Pressable>
+                          <Text style={styles.stepperValue}>{item.quantity}</Text>
+                          <Pressable onPress={() => update(item.key, (i) => ({ quantity: Math.min(999, i.quantity + 1) }))} style={styles.stepperButton} accessibilityLabel="Aggiungi una copia"><Text style={styles.stepperText}>+</Text></Pressable>
+                        </View>
+                      </View>
                     </View>
                     <Pressable onPress={() => setItems((current) => current.filter((i) => i.key !== item.key))} hitSlop={8} accessibilityLabel="Togli dalla lista">
                       <Text style={styles.remove}>×</Text>
@@ -211,7 +238,7 @@ export default function ScanReviewScreen() {
                                 const candidates = (item.printings ?? []).filter((p) => setKeyOf(p) === key);
                                 const next = printingInLanguage(candidates, item.language) ?? option;
                                 // Chosen by hand (even the same set): no longer a guess from the name.
-                                update(item.key, () => ({ printing: next, via: 'code' }));
+                                update(item.key, () => ({ printing: next, via: 'code', checkVersion: false }));
                                 setOpenMenu(null);
                               },
                             }))}
@@ -224,7 +251,7 @@ export default function ScanReviewScreen() {
                                   label="Normale"
                                   active={!promos.some((promo) => promo.printing.externalId === item.printing.externalId)}
                                   color={currentGame.color}
-                                  onPress={() => { if (regular) update(item.key, () => ({ printing: regular, via: 'code' })); }}
+                                  onPress={() => { if (regular) update(item.key, () => ({ printing: regular, via: 'code', checkVersion: false })); }}
                                 />
                                 {promos.map((promo) => (
                                   <Chip
@@ -233,7 +260,7 @@ export default function ScanReviewScreen() {
                                     active={promo.printing.externalId === item.printing.externalId}
                                     color={currentGame.color}
                                     // The stamp is the only difference: the language read on the card stays.
-                                    onPress={() => update(item.key, () => ({ printing: promo.printing, via: 'code' }))}
+                                    onPress={() => update(item.key, () => ({ printing: promo.printing, via: 'code', checkVersion: false }))}
                                   />
                                 ))}
                               </View>
@@ -253,7 +280,7 @@ export default function ScanReviewScreen() {
                                   onPress: () => {
                                     // The language of the copy stays: the version's printing in that language when there is one.
                                     const next = printingInLanguage(option.printings, item.language);
-                                    if (next) update(item.key, () => ({ printing: next, via: 'code' }));
+                                    if (next) update(item.key, () => ({ printing: next, via: 'code', checkVersion: false }));
                                     setOpenMenu(null);
                                   },
                                 }))}
@@ -329,7 +356,10 @@ const styles = StyleSheet.create({
   chips: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
   empty: { alignItems: 'center', gap: 12, paddingTop: 40 },
   item: { backgroundColor: colors.surface, borderRadius: radius.md, borderWidth: 1, borderColor: colors.border, padding: 10 },
-  itemTop: { flexDirection: 'row', alignItems: 'center', gap: 10 },
+  itemTop: { flexDirection: 'row', alignItems: 'flex-start', gap: 12 },
+  itemBottom: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginTop: 4 },
+  itemSet: { color: colors.textSecondary, fontSize: 13, fontWeight: '600' },
+  check: { fontSize: 12, fontWeight: '700' },
   itemCopy: { flex: 1, minWidth: 0, gap: 2 },
   itemName: { color: colors.text, fontSize: 15, fontWeight: '800' },
   itemMeta: { color: colors.muted, fontSize: 12 },
