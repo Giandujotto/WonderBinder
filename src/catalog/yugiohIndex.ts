@@ -212,7 +212,7 @@ export async function searchYugiohIndex(db: SQLiteDatabase, query: string, limit
 export async function getYugiohIndexPrints(db: SQLiteDatabase, cardId: string): Promise<YugiohIndexPrint[]> {
   const rows = await db.getAllAsync<{ set_number: string; set_name: string; rarity: string | null; language: string; released: string | null; art: number | null }>(
     `SELECT set_number, set_name, rarity, language, released, art FROM ygo_prints
-     WHERE card_id = ? ORDER BY released DESC, language DESC, set_number, art`,
+     WHERE card_id = ? ORDER BY released DESC, language DESC, set_number, art, rowid DESC`,
     cardId,
   );
   return rows.map((row) => ({

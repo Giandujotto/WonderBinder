@@ -34,6 +34,35 @@ export function IconButton({ label, onPress, accessibilityLabel, large, tint }: 
   );
 }
 
+/** A camera drawn with plain views: symbols like "◎" are unclear and change from phone to phone. */
+export function CameraIcon({ color, size = 20 }: { color: string; size?: number }) {
+  const line = Math.max(1.5, size * 0.1);
+  return (
+    <View style={{ width: size, height: size * 0.84 }} accessible={false}>
+      <View style={{ position: 'absolute', top: 0, left: size * 0.31, width: size * 0.38, height: size * 0.18, borderTopLeftRadius: size * 0.09, borderTopRightRadius: size * 0.09, backgroundColor: color }} />
+      <View style={{ position: 'absolute', top: size * 0.14, width: size, height: size * 0.7, borderRadius: size * 0.16, borderWidth: line, borderColor: color, alignItems: 'center', justifyContent: 'center' }}>
+        <View style={{ width: size * 0.36, height: size * 0.36, borderRadius: size * 0.18, borderWidth: line, borderColor: color }} />
+      </View>
+    </View>
+  );
+}
+
+/** Opens the scanner, with the same look everywhere: camera and label. */
+export function ScanButton({ label = 'Scansiona', accessibilityLabel, color, onPress, style }: { label?: string; accessibilityLabel?: string; color: string; onPress: () => void; style?: StyleProp<ViewStyle> }) {
+  return (
+    <Pressable
+      onPress={onPress}
+      accessibilityRole="button"
+      accessibilityLabel={accessibilityLabel ?? label}
+      hitSlop={6}
+      style={({ pressed }) => [styles.scanButton, { backgroundColor: color }, style, pressed && styles.pressed]}
+    >
+      <CameraIcon color={colors.accentInk} />
+      <Text style={styles.scanButtonText} numberOfLines={1}>{label}</Text>
+    </Pressable>
+  );
+}
+
 export function Chip({ label, active, onPress, color = colors.accent }: { label: string; active: boolean; onPress: () => void; color?: string }) {
   return (
     <Pressable
@@ -93,6 +122,8 @@ const styles = StyleSheet.create({
   iconButton: { width: 44, height: 44, borderRadius: radius.md, backgroundColor: colors.surface, borderWidth: 1, borderColor: colors.border, alignItems: 'center', justifyContent: 'center' },
   iconButtonText: { color: colors.text, fontSize: 18, fontWeight: '700' },
   iconButtonTextLarge: { fontSize: 30, lineHeight: 32, marginTop: -3 },
+  scanButton: { minHeight: 44, paddingHorizontal: 14, borderRadius: radius.md, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 8 },
+  scanButtonText: { color: colors.accentInk, fontSize: 15, fontWeight: '800' },
   pressed: { opacity: 0.7 },
   chip: { minHeight: 36, paddingHorizontal: 14, borderRadius: 999, borderWidth: 1, borderColor: colors.border, backgroundColor: colors.surface, alignItems: 'center', justifyContent: 'center' },
   chipText: { color: colors.textSecondary, fontSize: 13, fontWeight: '700' },

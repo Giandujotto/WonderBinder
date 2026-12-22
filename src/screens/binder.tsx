@@ -6,7 +6,7 @@ import { BackHandler, FlatList, Pressable, StyleSheet, Text, TextInput, useWindo
 import { BinderCard, getGame, listCards, removeCard, removeCards, setCardQuantity } from '../db/cards';
 import Storage from 'expo-sqlite/kv-store';
 import { normalizeText } from '../catalog/cache';
-import { Chip, IconButton, ScreenHeader } from '../components/ui';
+import { Chip, IconButton, ScanButton, ScreenHeader } from '../components/ui';
 import { EmptyBinder, GridCard, ListCard, type ShownCard } from '../components/binder/BinderCards';
 import { FilterMenu, FilterRow } from '../components/binder/BinderFilters';
 import { shownPrice, useBinderPrices, type PriceSource, type ShownPrice } from './binderPrices';
@@ -17,7 +17,7 @@ import {
   removeCardsFromGroup, renameGroup, renameSection, setGroupQuantity, type CardGroup, type GroupSection, type GroupSections,
 } from '../db/groups';
 import { typesOf } from '../catalog/cardTypes';
-import { confirmAction } from '../dialogs';
+import { confirmAction, offerAction } from '../dialogs';
 import { colors, radius, type } from '../theme';
 
 const MAGIC_COLORS = [
@@ -228,6 +228,16 @@ export default function BinderScreen() {
     : null;
   const missingPrices = loadedPrices ? cards.filter((card) => priceOf(card)?.price === null).length : 0;
   const approximatePrices = loadedPrices ? cards.some((card) => priceOf(card)?.approximate) : false;
+  const askForToken = () => offerAction(
+    'Serve il token CardTrader',
+    'Per vedere questi prezzi inserisci il tuo token personale CardTrader nelle impostazioni, alla voce “Prezzi · CardTrader”.',
+    'Apri impostazioni',
+    () => {
+      // Already chosen when the user comes back with the token.
+      choosePriceSource('cardtrader');
+      router.push('/cardtrader');
+    },
+  );
   const sourceLabel = source === 'cardtrader' ? 'CardTrader' : 'Cardmarket';
 
   const sorted = useMemo(() => {
@@ -322,7 +332,7 @@ export default function BinderScreen() {
       <ScreenHeader
         eyebrow="RACCOGLITORE"
         title={game.label}
-        right={<IconButton label="◎" tint={game.color} accessibilityLabel="Fotografa una carta" onPress={() => router.push({ pathname: '/camera', params: { game: game.id } })} />}
+        right={<ScanButton color={game.color} accessibilityLabel={`Scansiona carte ${game.label}`} onPress={() => router.push({ pathname: '/camera', params: { game: game.id } })} />}
       />
 
       {allCards.length > 0 && !selecting && (
@@ -375,12 +385,17 @@ export default function BinderScreen() {
             </View>
           )}
         </View>
-        {hasCardTrader && allCards.length > 0 && (
+        {hasCardTrader !== null && allCards.length > 0 && (
           <View style={styles.sourceRow}>
             <Text style={type.caption}>Prezzi da</Text>
             <Chip label="Cardmarket" active={source === 'cardmarket'} color={game.color} onPress={() => choosePriceSource('cardmarket')} />
-            <Chip label="CardTrader" active={source === 'cardtrader'} color={game.color} onPress={() => choosePriceSource('cardtrader')} />
+            <Chip label="CardTrader" active={source === 'cardtrader'} color={game.color} onPress={hasCardTrader ? () => choosePriceSource('cardtrader') : askForToken} />
           </View>
+        )}
+        {hasCardTrader === false && allCards.length > 0 && game.id === 'onepiece' && (
+          <Pressable onPress={askForToken} accessibilityRole="button" hitSlop={6}>
+            <Text style={styles.tokenNote}>Per One Piece l’app ha solo i prezzi CardTrader: per vederli serve il token. <Text style={{ color: game.color }}>Inseriscilo</Text></Text>
+          </Pressable>
         )}
         <Pressable
           style={({ pressed }) => [styles.addButton, { backgroundColor: game.color }, pressed && styles.pressed]}
@@ -544,6 +559,7 @@ const styles = StyleSheet.create({
   summaryStats: { flexDirection: 'row', alignItems: 'flex-start', gap: 22 },
   summaryStat: { minWidth: 44 },
   summaryStatWide: { flex: 1, minWidth: 0 },
+  tokenNote: { ...type.caption, marginTop: 8 },
   sourceRow: { flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', gap: 8 },
   summaryValue: { color: colors.text, fontSize: 22, fontWeight: '900' },
   addButton: { minHeight: 46, paddingHorizontal: 16, borderRadius: radius.md, alignItems: 'center', justifyContent: 'center' },

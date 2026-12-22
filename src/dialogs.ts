@@ -12,6 +12,18 @@ export function notify(title: string, message: string, onClose?: () => void) {
   Alert.alert(title, message, [{ text: 'OK', onPress: onClose }], { onDismiss: onClose });
 }
 
+/** Explains something and offers one thing to do about it, e.g. opening the settings. */
+export function offerAction(title: string, message: string, actionLabel: string, onAction: () => void) {
+  if (Platform.OS === 'web') {
+    if (window.confirm(`${title}\n\n${message}`)) onAction();
+    return;
+  }
+  Alert.alert(title, message, [
+    { text: 'Non ora', style: 'cancel' },
+    { text: actionLabel, onPress: onAction },
+  ]);
+}
+
 /** Asks before a destructive action; `onConfirm` runs only on yes. */
 export function confirmAction(title: string, message: string, confirmLabel: string, onConfirm: () => void | Promise<void>) {
   if (Platform.OS === 'web') {

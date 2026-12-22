@@ -12,7 +12,7 @@ import { bestPrinting, catalogFields, catalogImage, storedCatalogCard } from '..
 import type { CatalogCard, CatalogPrinting } from '../src/catalog/types';
 import { onlyFoil, printingInLanguage, versionKeyOf, versionsOf } from '../src/catalog/versions';
 import { promoVersions, regularVersion, foldedPromoSets } from '../src/catalog/promos';
-import { CardArt, Chip, IconButton, ScreenHeader, SectionLabel } from '../src/components/ui';
+import { CardArt, Chip, ScanButton, ScreenHeader, SectionLabel } from '../src/components/ui';
 import { Dropdown } from '../src/components/Dropdown';
 import { groupLabel } from '../src/components/Groups';
 import { groupsOfCard, leaveGroup, listGroups, setGroupQuantity, type CardGroup } from '../src/db/groups';
@@ -379,13 +379,13 @@ export default function AddCardScreen() {
                   {searching && hasQuery ? <ActivityIndicator color={currentGame.color} size="small" /> : null}
                   {query && !(searching && hasQuery) ? <Pressable onPress={() => setQuery('')} hitSlop={8}><Text style={styles.clear}>×</Text></Pressable> : null}
                 </View>
-                <IconButton
-                  label="◎"
-                  tint={currentGame.color}
-                  accessibilityLabel={`Scansiona una carta ${currentGame.label}`}
-                  onPress={() => router.push({ pathname: '/camera', params: { game } })}
-                />
               </View>
+              <ScanButton
+                label="Scansiona con la fotocamera"
+                color={currentGame.color}
+                onPress={() => router.push({ pathname: '/camera', params: { game } })}
+                style={styles.scanButton}
+              />
               <Text style={styles.hint}>{(hasQuery && searchError) || provider.searchHint}</Text>
               {game === 'magic' && (
                 <Pressable onPress={toggleExtras} style={styles.extrasRow} accessibilityRole="checkbox" accessibilityState={{ checked: extras }}>
@@ -613,6 +613,7 @@ const styles = StyleSheet.create({
   gameRow: { gap: 8, paddingBottom: 18 },
   searchBlock: { marginBottom: 22 },
   searchRow: { flexDirection: 'row', alignItems: 'center', gap: 10 },
+  scanButton: { marginTop: 10 },
   searchBox: { flex: 1, minHeight: 54, flexDirection: 'row', alignItems: 'center', gap: 10, backgroundColor: colors.surface, borderRadius: radius.md, borderWidth: 1.5, paddingHorizontal: 14 },
   searchIcon: { color: colors.textSecondary, fontSize: 22, marginTop: -3 },
   searchInput: { flex: 1, color: colors.text, fontSize: 16, paddingVertical: 12 },

@@ -5,12 +5,12 @@ import { router, useLocalSearchParams } from 'expo-router';
 import { useSQLiteContext } from 'expo-sqlite';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { ActivityIndicator, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
-import { notify } from '../src/dialogs';
+import { notify, offerAction } from '../src/dialogs';
 import { addOrMergeCard, CONDITIONS, getGame, languagesFor, type GameId } from '../src/db/cards';
 import { useCatalogProviders } from '../src/catalog';
 import { catalogFields, catalogImage } from '../src/catalog/save';
 import type { CatalogPrinting } from '../src/catalog/types';
-import { CardArt, Chip, ScreenHeader, SectionLabel } from '../src/components/ui';
+import { CardArt, Chip, ScanButton, ScreenHeader, SectionLabel } from '../src/components/ui';
 import { Dropdown } from '../src/components/Dropdown';
 import { clearScannedCards, peekScannedCards, setScannedCards, type ScannedCard } from '../src/scanner/session';
 import { colors, radius, type } from '../src/theme';
@@ -47,8 +47,8 @@ function versionLine(printing: CatalogPrinting, language: string | null) {
 }
 
 const CHECK_VERSION_TEXT: Record<GameId, string> = {
-  magic: 'Numero non letto: tocca e controlla la versione',
-  yugioh: 'Più rarità con questo codice: tocca e scegli',
+  magic: 'Più versioni in questo set: tocca e controlla il numero',
+  yugioh: 'Più rarità in questo set: tocca e scegli quella giusta',
   onepiece: 'Ha più versioni: tocca per controllare',
   pokemon: 'Ha più versioni: tocca per controllare',
 };
@@ -127,6 +127,18 @@ export default function ScanReviewScreen() {
     router.replace({ pathname: '/camera', params: { game } });
   };
 
+  /** Cards whose set, version or rarity was never confirmed. */
+  const unsure = items.filter((item) => item.via === 'name' || item.checkVersion).length;
+  const confirmSave = () => {
+    if (!unsure) return void save();
+    offerAction(
+      unsure === 1 ? 'Una carta è da controllare' : `${unsure} carte sono da controllare`,
+      `Set, versione o rarità potrebbero non essere quelli giusti, e con loro il prezzo. Le trovi segnalate nell’elenco.`,
+      'Inserisci comunque',
+      () => void save(),
+    );
+  };
+
   const save = async () => {
     if (!items.length) return;
     setSaving(true);
@@ -169,7 +181,7 @@ export default function ScanReviewScreen() {
           <View style={styles.empty}>
             <Text style={type.heading}>Nessuna carta da inserire</Text>
             <Text style={[type.body, styles.center]}>Torna allo scanner e inquadra le carte una alla volta.</Text>
-            <Chip label="Apri lo scanner" active onPress={() => router.replace({ pathname: '/camera', params: { game } })} color={currentGame.color} />
+            <ScanButton label="Apri lo scanner" color={currentGame.color} onPress={() => router.replace({ pathname: '/camera', params: { game } })} />
           </View>
         ) : (
           <>
@@ -201,7 +213,7 @@ export default function ScanReviewScreen() {
                       <Text style={styles.itemName}>{item.printing.nameIt ?? item.printing.name}</Text>
                       <Text style={styles.itemSet}>{setLine(item.printing)}</Text>
                       <Text style={styles.itemMeta}>{versionLine(item.printing, item.language)}</Text>
-                      {item.via === 'name' && <Text style={styles.unsure}>Letta dal nome: tocca e scegli il set giusto</Text>}
+                      {item.via === 'name' && <Text style={styles.unsure}>{game === 'yugioh' ? 'Letta dal nome: tocca e scegli set e rarità' : 'Letta dal nome: tocca e scegli il set giusto'}</Text>}
                       {item.via === 'code' && item.checkVersion && <Text style={[styles.check, { color: currentGame.color }]}>{CHECK_VERSION_TEXT[game]}</Text>}
                       <View style={styles.itemBottom}>
                         <Text style={styles.itemMeta}>{[CONDITIONS.find((c) => c.id === item.condition)?.short, foil ? 'Foil' : null].filter(Boolean).join(' · ')}</Text>
@@ -236,9 +248,12 @@ export default function ScanReviewScreen() {
                               active: key === setKeyOf(shownSet),
                               onPress: () => {
                                 const candidates = (item.printings ?? []).filter((p) => setKeyOf(p) === key);
-                                const next = printingInLanguage(candidates, item.language) ?? option;
-                                // Chosen by hand (even the same set): no longer a guess from the name.
-                                update(item.key, () => ({ printing: next, via: 'code', checkVersion: false }));
+                                const setVersions = versionsOf(candidates);
+                                // The same set keeps the version shown; another set starts from its plainest one.
+                                const next = key === setKeyOf(item.printing) ? item.printing : printingInLanguage(setVersions[0]?.printings ?? [], item.language) ?? option;
+                                // Chosen by hand (even the same set): no longer a guess from the name. The version
+                                // is still to choose when the set has more than one.
+                                update(item.key, () => ({ printing: next, via: 'code', checkVersion: setVersions.length > 1 }));
                                 setOpenMenu(null);
                               },
                             }))}
@@ -326,16 +341,14 @@ export default function ScanReviewScreen() {
               );
             })}
 
-            <Pressable onPress={scanMore} style={({ pressed }) => [styles.moreButton, pressed && styles.pressed]}>
-              <Text style={styles.moreText}>◎ Scansiona altre carte</Text>
-            </Pressable>
+            <ScanButton label="Scansiona altre carte" color={colors.text} onPress={scanMore} style={styles.moreButton} />
           </>
         )}
       </ScrollView>
 
       {items.length > 0 && (
         <View style={styles.footer}>
-          <Pressable onPress={save} disabled={saving} style={({ pressed }) => [styles.saveButton, { backgroundColor: currentGame.color }, (saving || pressed) && styles.pressed]}>
+          <Pressable onPress={confirmSave} disabled={saving} style={({ pressed }) => [styles.saveButton, { backgroundColor: currentGame.color }, (saving || pressed) && styles.pressed]}>
             {saving ? <ActivityIndicator color={colors.accentInk} /> : (
               <Text style={styles.saveText}>Inserisci {items.length} {items.length === 1 ? 'carta' : 'carte'}{totalCopies !== items.length ? ` (${totalCopies} copie)` : ''}</Text>
             )}
@@ -374,8 +387,7 @@ const styles = StyleSheet.create({
   loadingRow: { flexDirection: 'row', alignItems: 'center', gap: 10 },
   fieldLabel: { ...type.label, marginBottom: 7 },
   spacing: { marginTop: 14 },
-  moreButton: { minHeight: 48, borderRadius: radius.md, borderWidth: 1, borderColor: colors.borderStrong, alignItems: 'center', justifyContent: 'center', marginTop: 8 },
-  moreText: { color: colors.text, fontSize: 15, fontWeight: '800' },
+  moreButton: { minHeight: 48, marginTop: 8 },
   footer: { paddingHorizontal: 20, paddingTop: 12, paddingBottom: 8, borderTopWidth: 1, borderTopColor: colors.border, backgroundColor: colors.background },
   saveButton: { minHeight: 54, borderRadius: radius.md, alignItems: 'center', justifyContent: 'center' },
   saveText: { color: colors.accentInk, fontSize: 16, fontWeight: '900' },

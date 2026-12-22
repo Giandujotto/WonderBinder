@@ -1,4 +1,5 @@
-import { useEffect, useState, type Dispatch, type SetStateAction } from 'react';
+import { useCallback, useEffect, useState, type Dispatch, type SetStateAction } from 'react';
+import { useFocusEffect } from 'expo-router';
 import type { SQLiteDatabase } from 'expo-sqlite';
 import { setCardImage, type BinderCard } from '../db/cards';
 import { getCardTraderPrices, getCardTraderToken, type PriceMatch } from '../catalog/cardtrader';
@@ -38,20 +39,31 @@ export function shownPrice(
 export function useBinderPrices(db: SQLiteDatabase, allCards: BinderCard[], setAllCards: Dispatch<SetStateAction<BinderCard[]>>) {
   const [prices, setPrices] = useState<Record<number, PriceMatch | null> | null>(null);
   const [marketPrices, setMarketPrices] = useState<Record<number, MarketPrice> | null>(null);
-  const [hasCardTrader, setHasCardTrader] = useState(false);
+  /** Whether a CardTrader token is saved; null until known. Read again on focus: it is entered in the settings. */
+  const [hasCardTrader, setHasCardTrader] = useState<boolean | null>(null);
+  useFocusEffect(useCallback(() => {
+    void getCardTraderToken().then((token) => setHasCardTrader(Boolean(token))).catch(() => setHasCardTrader(false));
+  }, []));
 
   const priceKey = allCards.map((card) => `${card.id}:${card.externalId}:${card.setName}:${card.collectorNumber}:${card.language}:${card.condition}:${card.foil}`).join('|');
   useEffect(() => {
     let active = true;
     void (async () => {
       if (!allCards.length) {
-        if (active) { setPrices(null); setMarketPrices(null); }
+        if (active) setMarketPrices(null);
         return;
       }
-      void getCardmarketPrices(allCards).then((found) => { if (active) setMarketPrices(found); }).catch(() => undefined);
-      const token = await getCardTraderToken().catch(() => null);
-      if (active) setHasCardTrader(Boolean(token));
-      if (!token) {
+      const found = await getCardmarketPrices(allCards).catch(() => null);
+      if (active && found) setMarketPrices(found);
+    })();
+    return () => { active = false; };
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- priceKey captures the relevant card fields.
+  }, [priceKey]);
+
+  useEffect(() => {
+    let active = true;
+    void (async () => {
+      if (!allCards.length || !hasCardTrader) {
         if (active) setPrices(null);
         return;
       }
@@ -68,7 +80,7 @@ export function useBinderPrices(db: SQLiteDatabase, allCards: BinderCard[], setA
     })();
     return () => { active = false; };
     // eslint-disable-next-line react-hooks/exhaustive-deps -- priceKey captures the relevant card fields.
-  }, [priceKey]);
+  }, [priceKey, hasCardTrader]);
 
   return { prices, marketPrices, hasCardTrader };
 }
