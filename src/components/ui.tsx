@@ -47,6 +47,30 @@ export function CameraIcon({ color, size = 20 }: { color: string; size?: number 
   );
 }
 
+/** A cross drawn with plain views: as text it sits on the font's baseline, never quite in the middle. */
+export function CloseIcon({ color, size = 18 }: { color: string; size?: number }) {
+  const bar = { position: 'absolute' as const, top: size / 2 - 1, left: 0, width: size, height: 2, borderRadius: 1, backgroundColor: color };
+  return (
+    <View style={{ width: size, height: size }} accessible={false}>
+      <View style={[bar, { transform: [{ rotate: '45deg' }] }]} />
+      <View style={[bar, { transform: [{ rotate: '-45deg' }] }]} />
+    </View>
+  );
+}
+
+/** A lightning bolt made of two triangles, each the mirror of the other around the centre. */
+export function BoltIcon({ color, size = 20 }: { color: string; size?: number }) {
+  const width = size * 0.4;
+  const height = size * 0.56;
+  const triangle = { position: 'absolute' as const, width: 0, height: 0, borderColor: 'transparent' };
+  return (
+    <View style={{ width: size, height: size }} accessible={false}>
+      <View style={[triangle, { top: 0, left: size * 0.18, borderBottomWidth: height, borderBottomColor: color, borderLeftWidth: width }]} />
+      <View style={[triangle, { bottom: 0, right: size * 0.18, borderTopWidth: height, borderTopColor: color, borderRightWidth: width }]} />
+    </View>
+  );
+}
+
 /** Opens the scanner, with the same look everywhere: camera and label. */
 export function ScanButton({ label = 'Scansiona', accessibilityLabel, color, onPress, style }: { label?: string; accessibilityLabel?: string; color: string; onPress: () => void; style?: StyleProp<ViewStyle> }) {
   return (

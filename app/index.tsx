@@ -4,7 +4,7 @@ import { useSQLiteContext } from 'expo-sqlite';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { Image, Pressable, ScrollView, StyleSheet, Text, useWindowDimensions, View } from 'react-native';
 import { BinderCard, GAMES, listCards, type Game } from '../src/db/cards';
-import { getCardmarketPrices, type MarketPrice } from '../src/catalog/cardmarket';
+import { getCardmarketPrices, marketLabel, type MarketPrice } from '../src/catalog/cardmarket';
 import { CardArt, GameEmblem, IconButton } from '../src/components/ui';
 import { chooseGames, READY_GAMES, useGameSettings } from '../src/games';
 import WelcomeScreen from '../src/screens/welcome';
@@ -56,6 +56,7 @@ export default function HomeScreen() {
     );
     let value = 0;
     let priced = false;
+    const sources = new Set<string>();
     for (const card of cards) {
       const entry = byGame.get(card.game);
       if (!entry) continue;
@@ -66,9 +67,10 @@ export default function HomeScreen() {
         entry.priced = true;
         value += price * card.quantity;
         priced = true;
+        sources.add(marketLabel(card.game));
       }
     }
-    return { byGame, total: cards.reduce((sum, card) => sum + card.quantity, 0), unique: cards.length, value: priced ? value : null };
+    return { byGame, total: cards.reduce((sum, card) => sum + card.quantity, 0), unique: cards.length, value: priced ? value : null, sources: [...sources].join(' + ') };
   }, [cards, marketPrices]);
 
   const activeBinders = GAMES.filter((g) => (stats.byGame.get(g.id)?.copies ?? 0) > 0).length;
@@ -97,7 +99,7 @@ export default function HomeScreen() {
             <View style={styles.heroValue}>
               <Text style={styles.heroValueLabel}>Valore stimato</Text>
               <Text style={styles.heroValueAmount}>{euro(stats.value)}</Text>
-              <Text style={styles.heroValueSource}>Cardmarket</Text>
+              <Text style={styles.heroValueSource}>{stats.sources}</Text>
             </View>
           )}
         </View>

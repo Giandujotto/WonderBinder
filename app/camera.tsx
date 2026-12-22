@@ -6,7 +6,7 @@ import { SafeAreaView } from 'react-native-safe-area-context';
 import { ActivityIndicator, BackHandler, Platform, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { confirmAction, notify } from '../src/dialogs';
 import { getGame } from '../src/db/cards';
-import { CardArt } from '../src/components/ui';
+import { BoltIcon, CardArt, CloseIcon } from '../src/components/ui';
 import { normalizeText } from '../src/catalog/cache';
 import type { ScanRead } from '../src/scanner/ocr';
 import { LiveScanner, useScannerPermission, ZOOM_FACTORS } from '../src/scanner/LiveScanner';
@@ -43,7 +43,8 @@ const CODE_PLACE = {
   pokemon: 'il nome',
 } as const;
 
-const ZOOM_LABELS = ['Zoom', 'Zoom ×1.5', 'Zoom ×2'] as const;
+const ZOOM_LABELS = ['1×', '1,5×', '2×'] as const;
+const TORCH_ON = '#FFD76A';
 
 /** A short vibration for every card found, so the cards can be passed without watching the screen. */
 function vibrateFound() {
@@ -286,7 +287,7 @@ export default function CameraScreen() {
   if (!permission.granted) {
     return (
       <SafeAreaView style={styles.permissionScreen}>
-        <Pressable onPress={() => router.back()} style={styles.closeButton}><Text style={styles.closeText}>×</Text></Pressable>
+        <Pressable onPress={() => router.back()} style={styles.closeButton} accessibilityRole="button" accessibilityLabel="Chiudi lo scanner"><CloseIcon color="#F3F4EF" /></Pressable>
         <View style={styles.permissionContent}>
           <Text style={styles.permissionIcon}>⌾</Text>
           <Text style={styles.permissionTitle}>Scansione continua</Text>
@@ -313,26 +314,28 @@ export default function CameraScreen() {
       <SafeAreaView style={styles.overlay} edges={['top', 'bottom']}>
         <View>
           <View style={styles.header}>
-            <Pressable onPress={close} style={styles.closeButton} accessibilityLabel="Chiudi lo scanner"><Text style={styles.closeText}>×</Text></Pressable>
+            <Pressable onPress={close} style={styles.closeButton} accessibilityRole="button" accessibilityLabel="Chiudi lo scanner"><CloseIcon color="#F3F4EF" /></Pressable>
             <View style={styles.headerText}>
-              <Text style={[styles.headerEyebrow, { color: game.color }]}>SCANNER · {game.label.toUpperCase()}</Text>
-              <Text style={styles.headerTitle}>{running ? 'Passa le carte una alla volta' : 'Scansione in pausa'}</Text>
+              <Text style={[styles.headerEyebrow, { color: game.color }]} numberOfLines={1}>SCANNER · {game.label.toUpperCase()}</Text>
+              <Text style={styles.headerTitle} numberOfLines={1}>{running ? 'Passa le carte' : 'In pausa'}</Text>
             </View>
-          </View>
-          <View style={styles.tools}>
             <Pressable
               onPress={() => setTorch(!torch)}
-              style={({ pressed }) => [styles.toolButton, torch && { borderColor: game.color }, pressed && styles.pressed]}
+              style={({ pressed }) => [styles.toolButton, torch && { backgroundColor: TORCH_ON, borderColor: TORCH_ON }, pressed && styles.pressed]}
+              hitSlop={4}
+              accessibilityRole="button"
               accessibilityLabel={torch ? 'Spegni la torcia' : 'Accendi la torcia'}
             >
-              <Text style={[styles.toolText, torch && { color: game.color }]}>{torch ? 'Torcia accesa' : 'Torcia'}</Text>
+              <BoltIcon color={torch ? colors.accentInk : colors.text} />
             </Pressable>
             <Pressable
               onPress={() => setZoomStep((zoomStep + 1) % ZOOM_FACTORS.length)}
-              style={({ pressed }) => [styles.toolButton, zoomStep > 0 && { borderColor: game.color }, pressed && styles.pressed]}
-              accessibilityLabel="Cambia lo zoom"
+              style={({ pressed }) => [styles.toolButton, zoomStep > 0 && { backgroundColor: game.color, borderColor: game.color }, pressed && styles.pressed]}
+              hitSlop={4}
+              accessibilityRole="button"
+              accessibilityLabel={`Zoom ${ZOOM_LABELS[zoomStep]}, tocca per cambiarlo`}
             >
-              <Text style={[styles.toolText, zoomStep > 0 && { color: game.color }]}>{ZOOM_LABELS[zoomStep]}</Text>
+              <Text style={[styles.toolText, zoomStep > 0 && { color: colors.accentInk }]} maxFontSizeMultiplier={1.1}>{ZOOM_LABELS[zoomStep]}</Text>
             </Pressable>
           </View>
         </View>
@@ -395,15 +398,13 @@ const styles = StyleSheet.create({
   screen: { flex: 1, backgroundColor: colors.background },
   overlay: { flex: 1, justifyContent: 'space-between' },
   pressed: { opacity: 0.75 },
-  header: { flexDirection: 'row', alignItems: 'center', paddingHorizontal: 20, paddingTop: 8 },
+  header: { flexDirection: 'row', alignItems: 'center', gap: 8, paddingHorizontal: 16, paddingTop: 8 },
   closeButton: { width: 42, height: 42, borderRadius: 14, backgroundColor: '#101510E8', borderWidth: 1, borderColor: '#FFFFFF33', alignItems: 'center', justifyContent: 'center' },
-  closeText: { color: '#F3F4EF', fontSize: 26, lineHeight: 29, marginTop: -3 },
-  headerText: { flex: 1, marginLeft: 12, backgroundColor: '#14151AB0', paddingHorizontal: 10, paddingVertical: 6, borderRadius: 10 },
-  headerEyebrow: { fontSize: 11, letterSpacing: 1.7, fontWeight: '800' },
+  headerText: { flex: 1, backgroundColor: '#14151AB0', paddingHorizontal: 10, paddingVertical: 6, borderRadius: 10 },
+  headerEyebrow: { fontSize: 11, letterSpacing: 0.8, fontWeight: '800' },
   headerTitle: { color: colors.text, fontSize: 17, fontWeight: '800', marginTop: 2 },
-  tools: { flexDirection: 'row', justifyContent: 'center', gap: 10, marginTop: 10 },
-  toolButton: { paddingHorizontal: 14, paddingVertical: 8, borderRadius: 999, backgroundColor: '#14151AE0', borderWidth: 1, borderColor: '#FFFFFF33' },
-  toolText: { color: colors.text, fontSize: 13, fontWeight: '800' },
+  toolButton: { width: 42, height: 42, borderRadius: 21, backgroundColor: '#14151AE8', borderWidth: 1, borderColor: '#FFFFFF66', alignItems: 'center', justifyContent: 'center' },
+  toolText: { color: colors.text, fontSize: 13, fontWeight: '800', textAlign: 'center', includeFontPadding: false },
   frameArea: { alignItems: 'center' },
   scanFrame: { width: 230, height: 322, borderRadius: 20, borderWidth: 1, backgroundColor: '#FFFFFF05' },
   corner: { position: 'absolute', width: 27, height: 27, borderWidth: 3 },

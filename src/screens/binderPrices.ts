@@ -45,7 +45,7 @@ export function useBinderPrices(db: SQLiteDatabase, allCards: BinderCard[], setA
     void getCardTraderToken().then((token) => setHasCardTrader(Boolean(token))).catch(() => setHasCardTrader(false));
   }, []));
 
-  const priceKey = allCards.map((card) => `${card.id}:${card.externalId}:${card.setName}:${card.collectorNumber}:${card.language}:${card.condition}:${card.foil}`).join('|');
+  const priceKey = allCards.map((card) => `${card.id}:${card.externalId}:${card.setName}:${card.collectorNumber}:${card.rarity}:${card.language}:${card.condition}:${card.foil}`).join('|');
   useEffect(() => {
     let active = true;
     void (async () => {

@@ -7,7 +7,7 @@ import { ActivityIndicator, KeyboardAvoidingView, Platform, Pressable, ScrollVie
 import { notify } from '../src/dialogs';
 import { addOrMergeCard, CONDITIONS, GAMES, getCard, getGame, languagesFor, updateCard, type BinderCard, type GameId, type NewCard } from '../src/db/cards';
 import { useCatalogProviders } from '../src/catalog';
-import { getCardmarketPrices, type MarketPrice } from '../src/catalog/cardmarket';
+import { getCardmarketPrices, marketLabel, type MarketPrice } from '../src/catalog/cardmarket';
 import { bestPrinting, catalogFields, catalogImage, storedCatalogCard } from '../src/catalog/save';
 import type { CatalogCard, CatalogPrinting } from '../src/catalog/types';
 import { onlyFoil, printingInLanguage, versionKeyOf, versionsOf } from '../src/catalog/versions';
@@ -297,6 +297,7 @@ export default function AddCardScreen() {
       const samePrinting = Boolean(existing && chosen
         && existing.externalId === fields.externalId
         && existing.collectorNumber === fields.collectorNumber
+        && (game !== 'yugioh' || existing.rarity === fields.rarity)
         && existing.setName === fields.setName);
       let imageUri: string | null = existing?.imageUri ?? null;
       // A remote picture is downloaded again only when it is the catalog's own (an earlier download
@@ -586,8 +587,8 @@ export default function AddCardScreen() {
 
           {isEditing && market && market.price !== null && (
             <View style={styles.marketPanel}>
-              <Text style={styles.marketTitle}>Cardmarket</Text>
-              <Text style={styles.marketMeta}>{`Trend € ${market.price.toFixed(2)}${market.note ? ` · ${market.note}` : ''}`}</Text>
+              <Text style={styles.marketTitle}>{marketLabel(game)}</Text>
+              <Text style={styles.marketMeta}>{game === 'onepiece' ? `€ ${market.price.toFixed(2)} · mercato americano, convertito in euro` : `Trend € ${market.price.toFixed(2)}${market.note ? ` · ${market.note}` : ''}`}</Text>
             </View>
           )}
 

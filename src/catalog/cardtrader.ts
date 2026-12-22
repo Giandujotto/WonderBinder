@@ -116,8 +116,8 @@ function blueprintImage(blueprint: ApiRecord | undefined): string | null {
 }
 
 const IMAGE_TTL = 30 * 24 * HOUR;
-/** The printing decides the picture: same id, same blueprint. */
-const imageCacheKey = (card: BinderCard) => `cardtrader:image:v1:${card.externalId ?? ''}`;
+/** The printing decides the picture: card and artwork (in the id), set number and rarity. */
+const imageCacheKey = (card: BinderCard) => `cardtrader:image:v2:${card.externalId ?? ''}:${card.setName ?? ''}:${card.collectorNumber ?? ''}:${card.rarity ?? ''}`;
 
 /** Everything the closest offer depends on: a change to the copy asks CardTrader again. */
 function priceCacheKey(card: BinderCard) {

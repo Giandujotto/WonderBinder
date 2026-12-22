@@ -23,6 +23,9 @@ export type CatalogCard = {
   typeLine?: string;
   printsSearchUrl?: string;
   finishLabel?: string;
+  /** One Piece: price of this version on the US market, in dollars, and the day it was read. */
+  marketUsd?: number;
+  marketUsdDate?: string;
 };
 
 export type CatalogPrinting = CatalogCard;

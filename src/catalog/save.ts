@@ -69,7 +69,7 @@ export function sameNumber(a: string | undefined | null, b: string | undefined |
   return Boolean(a && b && key(a) === key(b));
 }
 
-/** The printing that best matches a card: same id, then same number and language. */
+/** The printing that best matches a card: same id, then same number, rarity (Yu-Gi-Oh!) and language. */
 export function bestPrinting(game: GameId, printings: CatalogPrinting[], wanted: CatalogCard): CatalogPrinting | undefined {
   const wantedId = storedExternalId(game, wanted.externalId);
   const wantedNumber = wanted.collectorNumberLabel ?? wanted.collectorNumber;
@@ -78,9 +78,13 @@ export function bestPrinting(game: GameId, printings: CatalogPrinting[], wanted:
   for (const printing of printings) {
     // One Piece image ids repeat across sets: the id alone does not say which printing was saved.
     const sameSet = game !== 'onepiece' || !wanted.setName || printing.setName === wanted.setName;
+    const sameSetNumber = sameNumber(printing.collectorNumberLabel ?? printing.collectorNumber, wantedNumber) && printing.setName === wanted.setName;
+    // Yu-Gi-Oh! prints many rarities under one number, and a saved card's id does not carry the rarity.
+    const sameRarity = game === 'yugioh' && sameSetNumber && Boolean(wanted.rarity) && printing.rarity === wanted.rarity;
     const score = (printing.externalId === wanted.externalId && sameSet ? 8 : 0)
       + (storedExternalId(game, printing.externalId) === wantedId ? 4 : 0)
-      + (sameNumber(printing.collectorNumberLabel ?? printing.collectorNumber, wantedNumber) && printing.setName === wanted.setName ? 2 : 0)
+      + (sameSetNumber ? 2 : 0)
+      + (sameRarity ? 3 : 0)
       + (wanted.language && printing.language === wanted.language ? 1 : 0)
       + (!wanted.language && printing.language === 'it' ? 0.5 : 0);
     if (score > bestScore) { best = printing; bestScore = score; }

@@ -213,7 +213,8 @@ function cardParams(card: NewCard) {
 
 /**
  * The row of the same copy already in the binder: same game, card and printing (catalog id, or name
- * for hand-typed cards), set, number, language, condition and finish.
+ * for hand-typed cards), set, number, language, condition and finish. Yu-Gi-Oh! also compares the
+ * rarity: one number is printed in many.
  */
 export async function findSameCopy(db: SQLiteDatabase, card: NewCard, exceptId?: number): Promise<BinderCard | null> {
   const row = await db.getFirstAsync<CardRow>(
@@ -221,11 +222,13 @@ export async function findSameCopy(db: SQLiteDatabase, card: NewCard, exceptId?:
      WHERE game = ?
        AND (CASE WHEN ? IS NULL THEN external_id IS NULL AND lower(name) = lower(?) ELSE external_id = ? END)
        AND set_name IS ? AND collector_number IS ? AND language IS ? AND condition = ? AND foil = ?
+       AND (game <> 'yugioh' OR rarity IS ?)
        AND id IS NOT ?
      ORDER BY id LIMIT 1`,
     card.game,
     card.externalId, card.name.trim(), card.externalId,
     card.setName, card.collectorNumber, card.language, card.condition, card.foil ? 1 : 0,
+    card.rarity,
     exceptId ?? null,
   );
   return row ? mapCard(row) : null;

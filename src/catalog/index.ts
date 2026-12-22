@@ -1,6 +1,7 @@
 import { useMemo } from 'react';
 import { useSQLiteContext } from 'expo-sqlite';
 import type { GameId } from '../db/cards';
+import { artOf } from './offers';
 import { onepieceProvider } from './onepiece';
 import { pokemonCardId, pokemonProvider } from './pokemon';
 import { scryfallProvider } from './scryfall';
@@ -18,9 +19,12 @@ export function useCatalogProviders(): Record<GameId, CardCatalogProvider> {
   }), [db]);
 }
 
-/** Catalog id to store for a chosen printing. */
+/**
+ * Catalog id to store for a chosen printing. Yu-Gi-Oh!: the passcode, plus the artwork when it is an
+ * alternate one; set number and rarity have their own columns.
+ */
 export function storedExternalId(game: GameId, externalId: string) {
-  if (game === 'yugioh') return yugiohPasscode(externalId);
+  if (game === 'yugioh') return `${yugiohPasscode(externalId)}${artOf(externalId) > 1 ? `:a${artOf(externalId)}` : ''}`;
   if (game === 'pokemon') return pokemonCardId(externalId);
   return externalId;
 }

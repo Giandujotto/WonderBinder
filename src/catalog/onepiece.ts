@@ -19,9 +19,13 @@ type OptcgApiCard = {
   card_image?: string;
   /** DON!! cards only: name and set together, "DON!! Card (Luffy) - One Piece Promotion Cards (OP-PR)". */
   optcg_don_name?: string;
+  /** TCGplayer market price, in dollars. */
+  market_price?: number | null;
+  /** Day of the price, "2026-12-22". */
+  date_scraped?: string;
 };
 
-const FIELDS = ['card_name', 'set_name', 'set_id', 'card_set_id', 'rarity', 'card_color', 'card_type', 'sub_types', 'card_image_id', 'card_image', 'optcg_don_name'] as const;
+const FIELDS = ['card_name', 'set_name', 'set_id', 'card_set_id', 'rarity', 'card_color', 'card_type', 'sub_types', 'card_image_id', 'card_image', 'optcg_don_name', 'market_price', 'date_scraped'] as const;
 
 async function requestJson<T>(path: string): Promise<T> {
   const response = await fetch(`${API_ROOT}/${path}/`, { headers: { Accept: 'application/json' } });
@@ -31,7 +35,7 @@ async function requestJson<T>(path: string): Promise<T> {
 
 /** A list of cards, kept for a day with only the fields the app reads. */
 function cardList(path: string) {
-  return cached(`optcg:${path}`, async () => {
+  return cached(`optcg:v2:${path}`, async () => {
     const cards = await requestJson<OptcgApiCard[]>(path);
     return cards.map((card) => Object.fromEntries(FIELDS.map((key) => [key, card[key]])) as OptcgApiCard);
   });
@@ -74,6 +78,8 @@ function loadCatalog(): Promise<Catalog> {
   });
   return catalogPromise;
 }
+
+const priceOf = (card: OptcgApiCard) => (card.market_price && card.market_price > 0 ? { marketUsd: card.market_price, marketUsdDate: card.date_scraped } : {});
 
 function buildCatalog(cards: OptcgApiCard[], promos: OptcgApiCard[]): Catalog {
   const catalog: Catalog = new Map();
@@ -133,6 +139,7 @@ function addDonCards(catalog: Catalog, dons: OptcgApiCard[]) {
       rarity: 'DON!!',
       typeLine: 'DON!!',
       finishLabel: unique,
+      ...priceOf(don),
     });
     catalog.set(key, printings);
   }
@@ -161,12 +168,18 @@ function mapCard(card: OptcgApiCard, promo: boolean): CatalogPrinting {
     colors: card.card_color ? card.card_color.split(/[\s/]+/).filter(Boolean) : undefined,
     typeLine: [card.card_type, card.sub_types].filter(Boolean).join(' · ') || undefined,
     finishLabel: label,
+    ...priceOf(card),
   };
 }
 
 /** Every printing of a card code, loading the catalog the first time. */
 export async function onePiecePrintings(code: string): Promise<CatalogPrinting[]> {
   return (await loadCatalog()).get(code) ?? [];
+}
+
+/** Every printing in the catalog, DON!! cards included. */
+export async function allOnePiecePrintings(): Promise<CatalogPrinting[]> {
+  return [...(await loadCatalog()).values()].flat();
 }
 
 /** "don", "don!!", "don luffy", but not "donquixote". */

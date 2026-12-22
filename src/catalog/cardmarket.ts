@@ -1,5 +1,7 @@
 import type { BinderCard, GameId } from '../db/cards';
 import { cached, cachedEach, inBatches } from './cache';
+import { allOnePiecePrintings } from './onepiece';
+import { dollarsToEuros, printingOf, usEstimate } from './usPrices';
 import { scryfallCollection, type ScryfallCard } from './scryfall';
 import { pokemonCardId } from './pokemon';
 import { yugiohPasscode } from './yugioh';
@@ -10,13 +12,17 @@ import { yugiohPasscode } from './yugioh';
  * - Magic: Scryfall "eur" / "eur_foil" (Cardmarket trend of the printing, English copy);
  * - Pokémon: TCGdex "cardmarket.trend" / "trend-holo";
  * - Yu-Gi-Oh!: YGOPRODeck "cardmarket_price", one price per card (cheapest printing).
- * One Piece has no free Cardmarket source: no price.
+ * One Piece has no Cardmarket source that tells the versions apart: OPTCG API's US market price
+ * (dollars, exact version) turned into euros, always marked as an estimate.
  */
 export type MarketPrice = {
   price: number | null;
   /** What the price refers to when it is not exactly the owned copy. */
   note?: string;
 };
+
+/** Where the prices of a game come from, as shown to the user. */
+export const marketLabel = (game: GameId) => (game === 'onepiece' ? 'Stima USA' : 'Cardmarket');
 
 const HOUR = 60 * 60 * 1000;
 
@@ -108,7 +114,20 @@ async function yugiohPrices(cards: BinderCard[], result: Record<number, MarketPr
   }
 }
 
-/** Cardmarket price for each card (price null when no free source has it). */
+// --- One Piece -----------------------------------------------------------------------------------
+
+async function onePiecePrices(cards: BinderCard[], result: Record<number, MarketPrice>) {
+  if (!cards.length) return;
+  const [printings, rate] = await Promise.all([allOnePiecePrintings(), dollarsToEuros()]);
+  if (!rate) return;
+  const byId = new Map(printings.map((printing) => [printing.externalId, printing]));
+  for (const card of cards) {
+    const estimate = usEstimate(printingOf(card, byId), rate);
+    if (estimate) result[card.id] = estimate;
+  }
+}
+
+/** Market price for each card (price null when no free source has it). */
 export async function getCardmarketPrices(cards: BinderCard[]): Promise<Record<number, MarketPrice>> {
   const result: Record<number, MarketPrice> = Object.fromEntries(
     cards.map((card) => [card.id, { price: null }]),
@@ -118,6 +137,7 @@ export async function getCardmarketPrices(cards: BinderCard[]): Promise<Record<n
     magicPrices(ofGame('magic').filter((card) => card.source === 'scryfall'), result).catch(() => undefined),
     pokemonPrices(ofGame('pokemon').filter((card) => card.source === 'tcgdex'), result).catch(() => undefined),
     yugiohPrices(ofGame('yugioh'), result).catch(() => undefined),
+    onePiecePrices(ofGame('onepiece'), result).catch(() => undefined),
   ]);
   return result;
 }
