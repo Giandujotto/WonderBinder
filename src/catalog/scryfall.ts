@@ -1,10 +1,12 @@
-import { REQUEST_HEADERS } from '../net';
 import { cached, normalizeText, rankByName } from './cache';
+import { scryfallFetch } from './scryfallQueue';
 import type { CardCatalogProvider, CatalogCard, CatalogPrinting } from './types';
 import { englishTokenQuery, italianTokenName } from './tokenNames';
 
 const API_ROOT = 'https://api.scryfall.com';
 
+type ScryfallImages = { normal?: string; small?: string; large?: string; art_crop?: string };
+type ScryfallFace = { name?: string; type_line?: string; mana_cost?: string; oracle_text?: string; printed_text?: string; power?: string; toughness?: string; loyalty?: string };
 type ScryfallCard = {
   id: string;
   oracle_id?: string;
@@ -18,8 +20,16 @@ type ScryfallCard = {
   set?: string;
   released_at?: string;
   collector_number?: string;
-  image_uris?: { normal?: string; small?: string };
-  card_faces?: { image_uris?: { normal?: string; small?: string } }[];
+  image_uris?: ScryfallImages;
+  card_faces?: (ScryfallFace & { image_uris?: ScryfallImages })[];
+  cmc?: number;
+  mana_cost?: string;
+  oracle_text?: string;
+  printed_text?: string;
+  power?: string;
+  toughness?: string;
+  loyalty?: string;
+  legalities?: Record<string, string>;
   rarity?: string;
   layout?: string;
   color_identity?: string[];
@@ -45,30 +55,20 @@ const RARITIES: Record<string, string> = {
 
 const FINISHES: Record<string, string> = { nonfoil: 'Normale', foil: 'Foil', etched: 'Etched' };
 
-let lastRequestAt = 0;
-
-/** Scryfall asks for 50–100 ms between requests and an identifying User-Agent. */
 async function requestJson(url: string, signal?: AbortSignal): Promise<SearchPage | null> {
-  const wait = Math.max(0, 100 - (Date.now() - lastRequestAt));
-  if (wait) await new Promise((resolve) => setTimeout(resolve, wait));
-  lastRequestAt = Date.now();
-  const headers: Record<string, string> = { Accept: 'application/json', ...REQUEST_HEADERS };
-  const response = await fetch(url, { headers, signal });
+  const response = await scryfallFetch(url, { signal });
   if (response.status === 404) return null; // Scryfall answers 404 when a search has no results.
   if (!response.ok) throw new Error(`Scryfall non disponibile (${response.status}).`);
   return response.json() as Promise<SearchPage>;
 }
 
-/** Up to 75 cards per request, by id or by set code and collector number. */
-export async function scryfallCollection(identifiers: ({ id: string } | { set: string; collector_number: string })[]): Promise<ScryfallCard[]> {
+/** Up to 75 cards per request, by id, by set code and collector number, or by English name. */
+export async function scryfallCollection(identifiers: ({ id: string } | { set: string; collector_number: string } | { name: string })[]): Promise<ScryfallCard[]> {
   const found: ScryfallCard[] = [];
   for (let start = 0; start < identifiers.length; start += 75) {
-    const wait = Math.max(0, 100 - (Date.now() - lastRequestAt));
-    if (wait) await new Promise((resolve) => setTimeout(resolve, wait));
-    lastRequestAt = Date.now();
-    const response = await fetch(`${API_ROOT}/cards/collection`, {
+    const response = await scryfallFetch(`${API_ROOT}/cards/collection`, {
       method: 'POST',
-      headers: { Accept: 'application/json', 'Content-Type': 'application/json', ...REQUEST_HEADERS },
+      headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ identifiers: identifiers.slice(start, start + 75) }),
     });
     if (!response.ok) throw new Error(`Scryfall non disponibile (${response.status}).`);
@@ -90,7 +90,7 @@ function promoLabel(types: string[]) {
   return undefined;
 }
 
-function mapCard(card: ScryfallCard): CatalogCard {
+export function mapCard(card: ScryfallCard): CatalogCard {
   const image = card.image_uris ?? card.card_faces?.[0]?.image_uris;
   const finishes = (card.finishes ?? []).map((finish) => FINISHES[finish] ?? finish).join('/');
   const special = (card.frame_effects ?? []).some((effect) => ['showcase', 'extendedart', 'borderless', 'etched'].includes(effect))
@@ -130,7 +130,7 @@ function mapCard(card: ScryfallCard): CatalogCard {
 export async function scryfallPrinting(setCode: string, number: string, lang?: string): Promise<CatalogCard | null> {
   const base = `${API_ROOT}/cards/${encodeURIComponent(setCode.toLowerCase())}/${encodeURIComponent(number)}`;
   for (const url of lang ? [`${base}/${lang.toLowerCase()}`, base] : [base]) {
-    const card = (await requestJson(url).catch(() => null)) as ScryfallCard | null;
+    const card = (await requestJson(url)) as ScryfallCard | null;
     if (card?.id) return mapCard(card);
   }
   return null;
@@ -148,7 +148,7 @@ export function scryfallSetCodes(): Promise<string[]> {
 export async function scryfallFuzzyName(name: string, setCode?: string): Promise<CatalogCard | null> {
   const params = new URLSearchParams({ fuzzy: name });
   if (setCode) params.set('set', setCode.toLowerCase());
-  const card = (await requestJson(`${API_ROOT}/cards/named?${params.toString()}`).catch(() => null)) as ScryfallCard | null;
+  const card = (await requestJson(`${API_ROOT}/cards/named?${params.toString()}`)) as ScryfallCard | null;
   return card?.id ? mapCard(card) : null;
 }
 

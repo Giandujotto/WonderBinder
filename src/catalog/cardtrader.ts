@@ -3,6 +3,7 @@ import * as SecureStore from 'expo-secure-store';
 import type { BinderCard } from '../db/cards';
 import { cached, inBatches, readCached, writeCached } from './cache';
 import { getCardmarketPrices } from './cardmarket';
+import { loadLorcana } from './lorcana';
 import { isAlternateLabel, isDonName, sameDon } from './onepieceVersions';
 import { artOf, closestOffer, farAboveMarket, findExpansion, isTokenSet, looksAlternate, normalize, numberKey, tokenNumberKey, type PriceMatch } from './offers';
 
@@ -86,6 +87,8 @@ function gameMatches(gameId: string, gameName: unknown): boolean {
     pokemon: ['pokemon'],
     yugioh: ['yugioh'],
     onepiece: ['onepiece'],
+    lorcana: ['lorcana'],
+    riftbound: ['riftbound'],
   };
   return (aliases[gameId] ?? []).some((alias) => normalizedName.includes(alias));
 }
@@ -138,6 +141,17 @@ async function blueprintOffers(blueprintId: string, card: BinderCard, headers: R
   }
 }
 
+/** CardTrader's id of each Lorcana card, from the catalog. */
+async function lorcanaBlueprints(cards: BinderCard[]): Promise<Map<number, number>> {
+  const lorcana = cards.filter((card) => card.game === 'lorcana' && card.externalId);
+  if (!lorcana.length) return new Map();
+  const catalog = await loadLorcana().catch(() => null);
+  return new Map(lorcana.flatMap((card) => {
+    const id = catalog?.byId.get(card.externalId as string)?.card.externalLinks?.cardTraderId;
+    return id ? [[card.id, id] as const] : [];
+  }));
+}
+
 export type CardTraderResult = {
   prices: Record<number, PriceMatch | null>;
   /**
@@ -175,6 +189,7 @@ export async function getCardTraderPrices(cards: BinderCard[]): Promise<CardTrad
     groups.set(expansionId, [...(groups.get(expansionId) ?? []), card]);
   }
 
+  const lorcanaIds = await lorcanaBlueprints(cards);
   // Each expansion is a large download: two at a time, within CardTrader's rate limits.
   await inBatches([...groups.entries()], 2, async ([expansionId, expansionCards]) => {
     try {
@@ -218,13 +233,15 @@ export async function getCardTraderPrices(cards: BinderCard[]): Promise<CardTrad
         // Italian copy falls back to name and collector number.
         const exact = card.source === 'scryfall' && card.externalId
           ? blueprints.filter((blueprint) => blueprint.scryfall_id === card.externalId)
-          : [];
+          // Lorcana: the catalog gives CardTrader's own id of the printing.
+          : lorcanaIds.has(card.id) ? blueprints.filter((blueprint) => Number(blueprint.id) === lorcanaIds.get(card.id)) : [];
         let blueprintIds = (exact.length ? exact : blueprints.filter((blueprint) => nameMatches(blueprint, card)))
           .map((blueprint) => String(blueprint.id));
         // Same name in several versions (alternate art, promos, rarities): narrow down by number, then rarity.
         if (blueprintIds.length > 1 && card.collectorNumber) {
           const keyOf = isTokenSet(card.setName) ? tokenNumberKey : numberKey;
-          const wanted = keyOf(card.collectorNumber);
+          // Riftbound: "OGN-066A/298" here, "066a" there.
+          const wanted = keyOf(card.game === 'riftbound' ? card.collectorNumber.replace(/^[A-Z]{2,3}-/, '') : card.collectorNumber);
           blueprintIds = narrow(blueprintIds, (blueprint, products) => {
             const own = keyOf(propertyEnding(blueprint?.fixed_properties, 'collector_number') ?? blueprint?.collector_number);
             if (own) return own === wanted;

@@ -139,7 +139,7 @@ async function downloadIndex(db: SQLiteDatabase) {
     await insertChunks(db, 'ygo_cards_next', ['id', 'name_en', 'name_it', 'type_line', 'search'], cards);
     await insertChunks(db, 'ygo_prints_next', ['card_id', 'set_number', 'set_name', 'rarity', 'language', 'released', 'art'], prints);
     await db.execAsync(`
-      BEGIN;
+      SAVEPOINT ygo_swap;
       DROP TABLE ygo_cards;
       DROP TABLE ygo_prints;
       ALTER TABLE ygo_cards_next RENAME TO ygo_cards;
@@ -149,11 +149,12 @@ async function downloadIndex(db: SQLiteDatabase) {
       INSERT OR REPLACE INTO ygo_meta (key, value) VALUES ('downloadedAt', '${Date.now()}');
       INSERT OR REPLACE INTO ygo_meta (key, value) VALUES ('generatedAt', '${String(index.generatedAt).replace(/'/g, '')}');
       ${hasArtworks ? "INSERT OR REPLACE INTO ygo_meta (key, value) VALUES ('artworks', '1');" : ''}
-      COMMIT;
+      RELEASE ygo_swap;
     `);
     scannerLists = null;
   } catch (error) {
-    await db.execAsync('ROLLBACK').catch(() => undefined);
+    // Only the swap is undone: a backup being restored on the same connection goes on.
+    await db.execAsync('ROLLBACK TO ygo_swap; RELEASE ygo_swap;').catch(() => undefined);
     await db.execAsync('DROP TABLE IF EXISTS ygo_cards_next; DROP TABLE IF EXISTS ygo_prints_next;').catch(() => undefined);
     throw error;
   }

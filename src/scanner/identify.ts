@@ -3,12 +3,12 @@ import type { GameId } from '../db/cards';
 import { normalizeText } from '../catalog/cache';
 import { onePiecePrintings } from '../catalog/onepiece';
 import { pickOnePieceVersion } from '../catalog/onepieceVersions';
-import { pokemonProvider } from '../catalog/pokemon';
 import { scryfallFuzzyName, scryfallPrinting, scryfallProvider, scryfallSetCodes } from '../catalog/scryfall';
 import type { CatalogCard } from '../catalog/types';
 import { versionsOf } from '../catalog/versions';
 import { ensureYugiohIndex, findYugiohIdsByName, findYugiohPrintByCode, getYugiohIndexCard } from '../catalog/yugiohIndex';
 import type { OcrLine, ScanRead } from './ocr';
+import { NEW_GAMES } from './newGames';
 import { STAR_LIKENESS, starLikeness } from './star';
 import { collectorNumbers, guessName, nameMatches, readMagicExtraKind, readMagicSetLine, readsAsOnePieceSpecial, readsAsToken, readOnePieceCode, readYugiohCodes } from './codes';
 
@@ -127,11 +127,12 @@ function printing(set: string, number: string, lang: string) {
 }
 
 const nameLookups = new Map<string, Promise<CatalogCard | null>>();
-function nameInSet(name: string, set: string) {
+/** The card with a name, in a set or (with no set) in any. */
+function cardNamed(name: string, set = '') {
   const key = `${set}/${normalizeText(name)}`;
   let lookup = nameLookups.get(key);
   if (!lookup) {
-    lookup = scryfallFuzzyName(name, set).catch(() => {
+    lookup = scryfallFuzzyName(name, set || undefined).catch(() => {
       nameLookups.delete(key);
       return null;
     });
@@ -192,7 +193,7 @@ async function identifyMagic(lines: OcrLine[], name: string): Promise<ScanResult
     // so the name is looked up inside that set, where Scryfall also knows the Italian names.
     if (name && !token) {
       for (const set of sets) {
-        const byName = await nameInSet(name, set);
+        const byName = await cardNamed(name, set);
         // Scryfall's fuzzy match returns *some* card even for garbled text (another line, the
         // table behind the card): only a card whose name really is the one read counts.
         if (!byName?.collectorNumber || !nameMatches(byName, name)) continue;
@@ -207,7 +208,7 @@ async function identifyMagic(lines: OcrLine[], name: string): Promise<ScanResult
   // Older cards have no code: fall back to the name, always read twice.
   // A token's name is just its creature type: by name it would match a real card.
   if (name && extra !== 'token') {
-    const card = await scryfallFuzzyName(extra === 'emblem' ? `${name} Emblem` : name);
+    const card = await cardNamed(extra === 'emblem' ? `${name} Emblem` : name);
     if (card && nameMatches(card, name)) return { kind: 'card', card, via: 'name', confirm: true };
   }
   return { kind: 'query', query: name };
@@ -236,18 +237,6 @@ async function identifyOnePiece({ lines, star }: ScanRead, name: string): Promis
   return { kind: 'query', query: name };
 }
 
-// --- Pokémon: only the name at the top, matched exactly against TCGdex -----------------------
-
-async function identifyPokemon(name: string): Promise<ScanResult> {
-  if (name.length >= 3) {
-    const target = normalizeText(name);
-    const found = (await pokemonProvider.search(name).catch(() => []))
-      .find((card) => [card.name, card.nameIt, card.nameEn].some((value) => normalizeText(value) === target));
-    if (found) return { kind: 'card', card: found, via: 'name', confirm: true };
-  }
-  return { kind: 'query', query: name };
-}
-
 /** Recognizes a card from the text read on its photo. */
 export async function identifyCard(db: SQLiteDatabase, game: GameId, read: ScanRead): Promise<ScanResult> {
   const { lines } = read;
@@ -260,6 +249,6 @@ export async function identifyCard(db: SQLiteDatabase, game: GameId, read: ScanR
     case 'onepiece':
       return identifyOnePiece(read, name);
     default:
-      return identifyPokemon(name);
+      return NEW_GAMES[game](lines, name);
   }
 }

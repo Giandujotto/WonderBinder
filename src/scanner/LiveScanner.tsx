@@ -1,5 +1,5 @@
-import { useCallback, useEffect, useMemo } from 'react';
-import { StyleSheet } from 'react-native';
+import { useCallback, useEffect, useMemo, useState } from 'react';
+import { Linking, StyleSheet } from 'react-native';
 import { Camera, CommonResolutions, useCameraDevice, useCameraPermission, useFrameOutput, type Frame } from 'react-native-vision-camera';
 import type { Text } from 'react-native-vision-camera-ocr-plus';
 // Not re-exported by the package index; its hook would throw during render if ML Kit fails.
@@ -19,7 +19,13 @@ export const ZOOM_FACTORS = [1, 1.5, 2] as const;
 
 export function useScannerPermission() {
   const { hasPermission, requestPermission } = useCameraPermission();
-  return { granted: hasPermission, request: requestPermission };
+  const [refused, setRefused] = useState(false);
+  const request = async () => {
+    // Refused for good: Android no longer asks, only the system settings can change it.
+    if (refused) { await Linking.openSettings(); return; }
+    setRefused(!(await requestPermission()));
+  };
+  return { granted: hasPermission, refused, request };
 }
 
 function toLines(text: Text): OcrLine[] {

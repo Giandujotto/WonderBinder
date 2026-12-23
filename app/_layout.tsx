@@ -29,6 +29,9 @@ export default function RootLayout() {
         <Stack.Screen name="camera" />
         <Stack.Screen name="scan-review" />
         <Stack.Screen name="cardtrader" />
+        <Stack.Screen name="deck" />
+        <Stack.Screen name="sets" />
+        <Stack.Screen name="value" />
       </Stack>
     </SQLiteProvider>
   );

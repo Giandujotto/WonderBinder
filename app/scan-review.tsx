@@ -1,11 +1,11 @@
 import { foldedPromoSets, promoVersions, regularVersion } from '../src/catalog/promos';
 import { finishWithoutLanguage, onlyFoil, printingInLanguage, versionKeyOf, versionsOf } from '../src/catalog/versions';
-import { useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import { router, useLocalSearchParams } from 'expo-router';
 import { useSQLiteContext } from 'expo-sqlite';
 import { SafeAreaView } from 'react-native-safe-area-context';
-import { ActivityIndicator, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
-import { notify, offerAction } from '../src/dialogs';
+import { ActivityIndicator, BackHandler, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { confirmAction, notify, offerAction } from '../src/dialogs';
 import { addOrMergeCard, CONDITIONS, getGame, languagesFor, type GameId } from '../src/db/cards';
 import { useCatalogProviders } from '../src/catalog';
 import { catalogFields, catalogImage } from '../src/catalog/save';
@@ -50,7 +50,9 @@ const CHECK_VERSION_TEXT: Record<GameId, string> = {
   magic: 'Più versioni in questo set: tocca e controlla il numero',
   yugioh: 'Più rarità in questo set: tocca e scegli quella giusta',
   onepiece: 'Ha più versioni: tocca per controllare',
-  pokemon: 'Ha più versioni: tocca per controllare',
+  pokemon: 'Stesso numero in più set: tocca e controlla il set',
+  lorcana: 'Set non letto: tocca e controlla',
+  riftbound: 'Ha più versioni: tocca per controllare',
 };
 
 function toReviewItem(item: ScannedCard): ReviewItem {
@@ -118,6 +120,23 @@ export default function ScanReviewScreen() {
 
   const totalCopies = items.reduce((sum, item) => sum + item.quantity, 0);
 
+  /** Leaving would lose the cards of the list: asks first, like the scanner. */
+  const leave = useCallback(() => {
+    if (saving) return;
+    const goBack = () => (router.canGoBack() ? router.back() : router.replace({ pathname: '/binder', params: { game } }));
+    if (!totalCopies) { goBack(); return; }
+    confirmAction(
+      'Uscire senza salvare?',
+      totalCopies === 1 ? 'La carta scansionata andrà persa.' : `Le ${totalCopies} carte scansionate andranno perse.`,
+      'Esci',
+      goBack,
+    );
+  }, [saving, totalCopies, game]);
+  useEffect(() => {
+    const subscription = BackHandler.addEventListener('hardwareBackPress', () => { leave(); return true; });
+    return () => subscription.remove();
+  }, [leave]);
+
   /** Back to the scanner with this list, corrections included. */
   const scanMore = () => {
     setScannedCards(game, items.map((item) => ({
@@ -174,7 +193,7 @@ export default function ScanReviewScreen() {
   return (
     <SafeAreaView style={styles.safeArea} edges={['top', 'bottom']}>
       <View style={styles.headerWrap}>
-        <ScreenHeader eyebrow={`SCANSIONE · ${currentGame.label.toUpperCase()}`} title="Controlla le carte" />
+        <ScreenHeader eyebrow={`SCANSIONE · ${currentGame.label.toUpperCase()}`} title="Controlla le carte" onBack={leave} />
       </View>
       <ScrollView contentContainerStyle={styles.content} keyboardShouldPersistTaps="handled">
         {items.length === 0 ? (

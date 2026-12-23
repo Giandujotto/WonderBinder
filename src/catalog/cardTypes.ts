@@ -16,6 +16,13 @@ const YUGIOH_TYPES: Record<string, string> = {
   Spell: 'Magia', Trap: 'Trappola', Monster: 'Mostro',
 };
 
+/** Pokémon and Lorcana kinds and stages, in Italian. */
+const OTHER_TYPES: Record<string, string> = {
+  Pokemon: 'Pokémon', Trainer: 'Allenatore', Energy: 'Energia', Energia: 'Energia', Allenatore: 'Allenatore',
+  Basic: 'Base', Stage1: 'Livello 1', Stage2: 'Livello 2', Item: 'Oggetto', Supporter: 'Aiuto', Stadium: 'Stadio', Tool: 'Oggetto Pokémon',
+};
+const LORCANA_TYPES: Record<string, string> = { Character: 'Personaggio', Action: 'Azione', Item: 'Oggetto', Location: 'Luogo' };
+
 const split = (text: string | undefined, separator: RegExp) => text?.split(separator).map((value) => value.trim()).filter(Boolean) ?? [];
 
 /**
@@ -37,6 +44,12 @@ export function typesOf(card: Pick<BinderCard, 'game' | 'typeLine'>): { types: s
       }
       return { types: [...new Set(types)], subtypes: [...new Set(subtypes)] };
     }
+    case 'lorcana':
+    case 'riftbound': {
+      // "Character · Storyborn/Hero"; songs are actions with the subtype "Song".
+      const [kind, ...rest] = line.split('·');
+      return { types: split(kind, /\//).map((word) => LORCANA_TYPES[word] ?? word), subtypes: split(rest.join('·'), /\//) };
+    }
     case 'onepiece': {
       // "Character · Straw Hat Crew/Supernovas"
       const [kind, ...rest] = line.split('·');
@@ -53,7 +66,7 @@ export function typesOf(card: Pick<BinderCard, 'game' | 'typeLine'>): { types: s
     default: {
       // Pokémon: "Pokemon · Stage1 · Fire"
       const [kind, stage] = split(line, /·/);
-      return { types: kind ? [kind] : [], subtypes: stage ? [stage] : [] };
+      return { types: kind ? [OTHER_TYPES[kind] ?? kind] : [], subtypes: stage ? [OTHER_TYPES[stage] ?? stage] : [] };
     }
   }
 }

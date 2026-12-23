@@ -3,7 +3,7 @@ import { Image } from 'expo-image';
 import { Pressable, StyleSheet, Text, View, type StyleProp, type ViewStyle } from 'react-native';
 import { router } from 'expo-router';
 import type { Game, GameLook } from '../db/cards';
-import { imageSource } from '../net';
+import { imageFade, imageSource } from '../net';
 import { useLocalImage } from '../imageCache';
 import { CARD_RATIO, colors, radius, type } from '../theme';
 
@@ -128,7 +128,7 @@ export function CardArt({ uri, game, width, style }: { uri: string | null | unde
           contentFit="cover"
           // Kept in memory and on disk: scrolling back through the binder shows images at once.
           cachePolicy="memory-disk"
-          transition={120}
+          transition={imageFade(120)}
           recyclingKey={shown}
         /> : null}
     </View>

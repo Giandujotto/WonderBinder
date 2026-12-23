@@ -12,6 +12,7 @@ import type { ScanRead } from '../src/scanner/ocr';
 import { LiveScanner, useScannerPermission, ZOOM_FACTORS } from '../src/scanner/LiveScanner';
 import { onePiecePrintings } from '../src/catalog/onepiece';
 import { identifyCard } from '../src/scanner/identify';
+import { prepareScanner } from '../src/scanner/newGames';
 import { clearScannedCards, moveCopy, peekScannedCards, readRank, setScannedCards, type ScannedCard } from '../src/scanner/session';
 import { colors, radius } from '../src/theme';
 
@@ -19,7 +20,9 @@ const SCAN_HINTS = {
   magic: 'Leggo il codice in basso a sinistra (numero e “DMU • IT”): da lì ristampa e lingua.',
   yugioh: 'Leggo il codice del set sotto l’illustrazione, es. MAMS-IT040.',
   onepiece: 'Leggo il codice in basso a destra, es. OP01-024, e la stellina ★ delle arti alternative.',
-  pokemon: 'Leggo il nome in alto: tieni la carta dritta e ben illuminata.',
+  pokemon: 'Leggo set e numero in basso, es. SVI IT 025/198, e il nome in alto: inquadra la carta intera.',
+  lorcana: 'Leggo il codice in basso a sinistra, es. 14/204 • IT • 3.',
+  riftbound: 'Leggo il codice in basso a sinistra, es. OGN • 066/298.',
 } as const;
 
 /**
@@ -40,7 +43,9 @@ const CODE_PLACE = {
   magic: 'il codice in basso a sinistra',
   yugioh: 'il codice sotto l’illustrazione',
   onepiece: 'il codice in basso a destra',
-  pokemon: 'il nome',
+  pokemon: 'il numero in basso',
+  lorcana: 'il codice in basso a sinistra',
+  riftbound: 'il codice in basso a sinistra',
 } as const;
 
 const ZOOM_LABELS = ['1×', '1,5×', '2×'] as const;
@@ -99,9 +104,10 @@ export default function CameraScreen() {
   const presentVersions = useRef(new Map<string, { key: string; marked: boolean }>());
   const mounted = useRef(true);
 
-  // The One Piece catalog is loaded whole: ready before the first card.
+  // Catalogs loaded whole (and the Pokémon set codes): ready before the first card.
   useEffect(() => {
     if (game.id === 'onepiece') void onePiecePrintings('').catch(() => undefined);
+    else void prepareScanner(game.id).catch(() => undefined);
   }, [game.id]);
 
   useEffect(() => {
@@ -137,7 +143,7 @@ export default function CameraScreen() {
     const foil = result.foil === true;
     const key = `${result.card.externalId}:${language ?? ''}${foil ? ':foil' : ''}`;
     // Unsure which printing: read by name, or with the set but not the number.
-    const unsure = readRank(result) < 2 && game.id !== 'pokemon';
+    const unsure = readRank(result) < 2;
     // The same card, still in front of the camera, already in the list from a read that was not exact.
     const earlier = cardsRef.current.filter((item) => presentKeys.current.has(item.key) && sameCard(item.card, result.card));
     const lessExact = earlier.find((item) => readRank(item) < readRank(result));
@@ -162,7 +168,7 @@ export default function CameraScreen() {
     pendingRead.current = '';
     pendingCount.current = 0;
     const name = result.card.nameIt ?? result.card.name;
-    const printed = game.id === 'magic' ? [result.card.setCode, result.card.collectorNumber].filter(Boolean).join(' ') : result.card.setCode ?? result.card.collectorNumber;
+    const printed = game.id === 'magic' || game.id === 'pokemon' || game.id === 'lorcana' ? [result.card.setCode, result.card.collectorNumber].filter(Boolean).join(' ') : result.card.setCode ?? result.card.collectorNumber;
     const entry: ScannedCard = {
       key, card: result.card, via: result.via, quantity: 1, checkVersion, guessed: result.guessed, ...(foil ? { foil } : {}), ...(language ? { language } : {}),
     };
@@ -292,7 +298,7 @@ export default function CameraScreen() {
           <Text style={styles.permissionIcon}>⌾</Text>
           <Text style={styles.permissionTitle}>Scansione continua</Text>
           <Text style={styles.permissionDescription}>Consenti a WonderBinder di usare la fotocamera: riconosce le carte che inquadri, una dopo l’altra. Il riconoscimento avviene sul telefono e nessuna foto viene salvata.</Text>
-          <Pressable onPress={() => void permission.request()} style={styles.permissionButton}><Text style={styles.permissionButtonText}>Consenti fotocamera</Text></Pressable>
+          <Pressable onPress={() => void permission.request()} style={styles.permissionButton}><Text style={styles.permissionButtonText}>{permission.refused ? 'Apri le impostazioni' : 'Consenti fotocamera'}</Text></Pressable>
         </View>
       </SafeAreaView>
     );

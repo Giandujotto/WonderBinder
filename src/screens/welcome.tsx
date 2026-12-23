@@ -31,7 +31,7 @@ export default function WelcomeScreen() {
                 accessibilityLabel={game.fullLabel}
                 style={({ pressed }) => [styles.row, active && { backgroundColor: game.surface, borderColor: game.color }, pressed && styles.pressed]}
               >
-                <GameEmblem game={game} width={42} />
+                <GameEmblem game={game} width={36} />
                 <Text style={styles.name}>{game.fullLabel}</Text>
                 <View style={[styles.check, active && { backgroundColor: game.color, borderColor: game.color }]}>
                   {active && <Text style={styles.checkMark}>✓</Text>}
@@ -41,7 +41,7 @@ export default function WelcomeScreen() {
           })}
           {COMING_SOON.map((game) => (
             <View key={game.id} style={[styles.row, styles.soon]} accessible accessibilityLabel={`${game.fullLabel}, coming soon`}>
-              <GameEmblem game={game} width={42} />
+              <GameEmblem game={game} width={36} />
               <Text style={styles.name}>{game.fullLabel}</Text>
               <Text style={styles.soonLabel}>Coming soon</Text>
             </View>
@@ -64,12 +64,12 @@ export default function WelcomeScreen() {
 
 const styles = StyleSheet.create({
   safeArea: { flex: 1, backgroundColor: colors.background },
-  content: { paddingHorizontal: 20, paddingTop: 32, paddingBottom: 24, width: '100%', maxWidth: 520, alignSelf: 'center' },
-  logo: { width: 64, height: 64, borderRadius: radius.lg, marginBottom: 22 },
+  content: { paddingHorizontal: 20, paddingTop: 16, paddingBottom: 16, width: '100%', maxWidth: 520, alignSelf: 'center' },
+  logo: { width: 52, height: 52, borderRadius: radius.md, marginBottom: 14 },
   title: { marginTop: 6 },
   intro: { marginTop: 8 },
-  list: { marginTop: 24, gap: 10 },
-  row: { flexDirection: 'row', alignItems: 'center', gap: 14, padding: 12, borderRadius: radius.md, borderWidth: 1, borderColor: colors.border, backgroundColor: colors.surface },
+  list: { marginTop: 18, gap: 8 },
+  row: { flexDirection: 'row', alignItems: 'center', gap: 14, paddingHorizontal: 12, paddingVertical: 8, borderRadius: radius.md, borderWidth: 1, borderColor: colors.border, backgroundColor: colors.surface },
   name: { flex: 1, color: colors.text, fontSize: 16, fontWeight: '800' },
   check: { width: 26, height: 26, borderRadius: 13, borderWidth: 2, borderColor: colors.borderStrong, alignItems: 'center', justifyContent: 'center' },
   checkMark: { color: colors.accentInk, fontSize: 14, fontWeight: '900' },

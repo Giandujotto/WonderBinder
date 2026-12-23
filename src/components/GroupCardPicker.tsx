@@ -45,9 +45,11 @@ export function GroupCardPicker({ visible, game, title, deck, cards, current, on
     });
   }, [cards, query, onlyChosen, chosen]);
 
+  /** The copies owned, or those the collection already asks for when they are more. */
+  const mostOf = (card: BinderCard) => Math.max(card.quantity, current.get(card.id) ?? 0);
   const set = (card: BinderCard, quantity: number) => setChosen((map) => {
     const next = new Map(map);
-    const value = Math.max(0, Math.min(card.quantity, quantity));
+    const value = Math.max(0, Math.min(mostOf(card), quantity));
     if (value) next.set(card.id, value); else next.delete(card.id);
     return next;
   });
@@ -103,7 +105,7 @@ export function GroupCardPicker({ visible, game, title, deck, cards, current, on
                 <View style={styles.stepper}>
                   <Pressable onPress={() => set(card, value - 1)} disabled={!value} style={[styles.stepButton, !value && styles.disabled]} hitSlop={6} accessibilityLabel="Una copia in meno"><Text style={styles.stepText}>−</Text></Pressable>
                   <Text style={[styles.value, value > 0 && { color: game.color }]}>{value}</Text>
-                  <Pressable onPress={() => set(card, value + 1)} disabled={value >= card.quantity} style={[styles.stepButton, value >= card.quantity && styles.disabled]} hitSlop={6} accessibilityLabel="Una copia in più"><Text style={styles.stepText}>+</Text></Pressable>
+                  <Pressable onPress={() => set(card, value + 1)} disabled={value >= mostOf(card)} style={[styles.stepButton, value >= mostOf(card) && styles.disabled]} hitSlop={6} accessibilityLabel="Una copia in più"><Text style={styles.stepText}>+</Text></Pressable>
                 </View>
               </Pressable>
             );

@@ -45,10 +45,52 @@ export async function cached<T>(key: string, load: () => Promise<T>, ttl = DAY):
   return data;
 }
 
+/** Entries kept past their expiry: see cachedKeep. */
+const KEEP = 'keep:';
+
+/**
+ * Like `cached`, for whole catalogs: when a fresh copy cannot be downloaded the old one is used, so
+ * search and scanner keep working offline. With `background` an old copy is used at once and renewed
+ * meanwhile, for catalogs that are slow to download.
+ */
+export async function cachedKeep<T>(key: string, load: () => Promise<T>, ttl = DAY, background = false): Promise<T> {
+  const name = `${KEEP}${key}`;
+  const hit = await readCached<T>(name);
+  if (hit) return hit.data;
+  const renew = async () => {
+    const data = await load();
+    await writeCached(name, data, ttl);
+    return data;
+  };
+  /** The expired copy, used for an hour before trying again: not at every search. */
+  const old = async (): Promise<{ data: T } | null> => {
+    const stored = await Storage.getItem(`catalog:${name}`).catch(() => null);
+    if (!stored) return null;
+    const { data } = JSON.parse(stored) as Entry<T>;
+    memory.set(name, { expiresAt: Date.now() + 60 * 60 * 1000, data });
+    return { data };
+  };
+  if (background) {
+    const stored = await old();
+    if (stored) {
+      void renew().catch(() => undefined);
+      return stored.data;
+    }
+  }
+  try {
+    return await renew();
+  } catch (error) {
+    const stored = await old();
+    if (!stored) throw error;
+    return stored.data;
+  }
+}
+
 /**
  * One cache entry per id: only the ids without a fresh entry are passed to `load` (in one bulk
  * request), so adding a card to a large collection does not reload the prices of all the others.
  * Ids that `load` does not return are stored as null, so they are not requested again until expiry.
+ * When `load` fails the ids already known are still returned, without the others.
  */
 export async function cachedEach<T>(
   prefix: string,
@@ -64,7 +106,13 @@ export async function cachedEach<T>(
     else missing.push(id);
   }
   if (missing.length) {
-    const loaded = await load(missing);
+    let loaded: Record<string, T>;
+    try {
+      loaded = await load(missing);
+    } catch (error) {
+      if (!Object.keys(result).length) throw error;
+      return result;
+    }
     await Promise.all(missing.map((id) => {
       result[id] = loaded[id] ?? null;
       return writeCached(`${prefix}:${id}`, result[id], ttl);
@@ -107,7 +155,7 @@ export function rankByName<T extends { name: string; nameEn?: string }>(items: T
  * Runs once per app start, in the background.
  */
 export async function pruneCatalogCache(): Promise<number> {
-  const keys = (await Storage.getAllKeys()).filter((key) => key.startsWith('catalog:') || key.startsWith('optcgapi:'));
+  const keys = (await Storage.getAllKeys()).filter((key) => (key.startsWith('catalog:') && !key.startsWith(`catalog:${KEEP}`)) || key.startsWith('optcgapi:'));
   const now = Date.now();
   const expired: string[] = [];
   for (const key of keys) {

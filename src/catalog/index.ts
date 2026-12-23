@@ -1,9 +1,11 @@
 import { useMemo } from 'react';
 import { useSQLiteContext } from 'expo-sqlite';
 import type { GameId } from '../db/cards';
+import { lorcanaCardId, lorcanaProvider } from './lorcana';
 import { artOf } from './offers';
 import { onepieceProvider } from './onepiece';
 import { pokemonCardId, pokemonProvider } from './pokemon';
+import { riftboundProvider } from './riftbound';
 import { scryfallProvider } from './scryfall';
 import type { CardCatalogProvider } from './types';
 import { createYugiohProvider, yugiohPasscode } from './yugioh';
@@ -16,6 +18,8 @@ export function useCatalogProviders(): Record<GameId, CardCatalogProvider> {
     yugioh: createYugiohProvider(db),
     onepiece: onepieceProvider,
     pokemon: pokemonProvider,
+    lorcana: lorcanaProvider,
+    riftbound: riftboundProvider,
   }), [db]);
 }
 
@@ -26,5 +30,6 @@ export function useCatalogProviders(): Record<GameId, CardCatalogProvider> {
 export function storedExternalId(game: GameId, externalId: string) {
   if (game === 'yugioh') return `${yugiohPasscode(externalId)}${artOf(externalId) > 1 ? `:a${artOf(externalId)}` : ''}`;
   if (game === 'pokemon') return pokemonCardId(externalId);
+  if (game === 'lorcana') return lorcanaCardId(externalId);
   return externalId;
 }

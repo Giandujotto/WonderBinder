@@ -5,7 +5,7 @@ export const ZOOM_FACTORS = [1, 1.5, 2] as const;
 
 /** The browser has no live text recognition: the scanner says so and suggests the search. */
 export function useScannerPermission() {
-  return { granted: true, request: async () => true };
+  return { granted: true, refused: false, request: async () => undefined };
 }
 
 export function LiveScanner({ onUnavailable }: {

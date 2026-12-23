@@ -4,6 +4,7 @@ import { ActivityIndicator, Pressable, ScrollView, StyleSheet, Switch, Text, Tex
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { deleteCardTraderToken, getCardTraderToken, saveCardTraderToken, verifyCardTraderToken } from '../catalog/cardtrader';
 import { getYugiohIndexStatus, refreshYugiohIndex } from '../catalog/yugiohIndex';
+import { BackupPanel } from '../components/BackupPanel';
 import { ScreenHeader, SectionLabel } from '../components/ui';
 import type { GameId } from '../db/cards';
 import { COMING_SOON, READY_GAMES, setGameVisible, useHiddenGames } from '../games';
@@ -13,6 +14,8 @@ const SOURCES: Record<GameId, { source: string; note: string }> = {
   magic: { source: 'Scryfall', note: 'nomi italiani e inglesi, aggiornato' },
   yugioh: { source: 'Indice mensile + YGOPRODeck', note: 'nomi italiani e inglesi, ricerca offline' },
   pokemon: { source: 'TCGdex', note: 'nomi italiani e inglesi, aggiornato' },
+  lorcana: { source: 'LorcanaJSON', note: 'nomi italiani e inglesi, ricerca offline' },
+  riftbound: { source: 'Riftcodex', note: 'solo inglese (non esiste edizione italiana)' },
   onepiece: { source: 'OPTCG API', note: 'solo inglese (non esiste edizione italiana)' },
 };
 
@@ -165,7 +168,10 @@ export default function SettingsScreen() {
           {status ? <Text style={styles.status}>{status}</Text> : null}
         </View>
 
-        <Text style={[type.caption, styles.notice]}>Su Android il token è cifrato nel SecureStore; nel browser resta nel profilo locale. La collezione non lascia mai il dispositivo.</Text>
+        <SectionLabel style={styles.sectionGap}>BACKUP</SectionLabel>
+        <BackupPanel />
+
+        <Text style={[type.caption, styles.notice]}>Su Android il token è cifrato nel SecureStore; nel browser resta nel profilo locale. La collezione resta sul dispositivo, tranne i file che esporti tu.</Text>
       </ScrollView>
     </SafeAreaView>
   );

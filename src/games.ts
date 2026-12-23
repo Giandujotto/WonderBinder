@@ -4,17 +4,14 @@ import { GAMES, type GameId, type GameLook } from './db/cards';
 
 const HIDDEN_KEY = 'settings:hiddenGames';
 
-/** Pokémon has a working binder, but it is on hold: out of the app until it is finished. Its cards stay saved. */
-const ON_HOLD: readonly GameId[] = ['pokemon'];
+/** Games out of the app until they are finished: their cards stay saved. None now. */
+const ON_HOLD: readonly GameId[] = [];
 
 /** The games that can be collected now. */
 export const READY_GAMES = GAMES.filter((game) => !ON_HOLD.includes(game.id));
 
 /** Announced games: shown as "coming soon" and not selectable. */
-export const COMING_SOON: (GameLook & { id: string })[] = [
-  ...GAMES.filter((game) => ON_HOLD.includes(game.id)),
-  { id: 'lorcana', label: 'Lorcana', fullLabel: 'Disney Lorcana', shortLabel: 'LOR', color: '#8DB8F0', surface: '#1C2738', border: '#2F4563', symbol: '❖' },
-];
+export const COMING_SOON: (GameLook & { id: string })[] = GAMES.filter((game) => ON_HOLD.includes(game.id));
 
 /** `hidden`: games out of the app, on hold or switched off. `chosen`: the user has picked the games at least once. */
 type GameSettings = { hidden: ReadonlySet<GameId>; chosen: boolean };

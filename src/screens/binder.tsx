@@ -18,6 +18,11 @@ import {
   removeCardsFromGroup, renameGroup, renameSection, setGroupQuantity, type CardGroup, type GroupSection, type GroupSections,
 } from '../db/groups';
 import { typesOf } from '../catalog/cardTypes';
+import { dataKeyOf, type CardData } from '../catalog/cardData';
+import { loadGameData } from '../catalog/gameData';
+import { deckRows } from '../decks/deckData';
+import { colorLabel, formatLabel, legalityMark } from '../decks/rules';
+import { COST_LABEL, gameFacets, NO_FILTERS, passesGameFilters, PRICE_BANDS, USES, type GameFilters } from './gameFilters';
 import { confirmAction, offerAction } from '../dialogs';
 import { colors, radius, type } from '../theme';
 
@@ -26,12 +31,8 @@ const MAGIC_COLORS = [
   { value: 'R', label: 'Rosso' }, { value: 'G', label: 'Verde' },
 ];
 
-/** One Piece colours, as the catalog names them. */
-const ONEPIECE_COLORS: Record<string, string> = {
-  Red: 'Rosso', Green: 'Verde', Blue: 'Blu', Purple: 'Viola', Black: 'Nero', Yellow: 'Giallo',
-};
-
 const SUBTYPE_LABEL: Record<string, string> = { magic: 'Sottotipo', onepiece: 'Famiglia', yugioh: 'Tipo mostro', pokemon: 'Stadio' };
+const COLOR_TITLE: Record<string, string> = { lorcana: 'Inchiostro', riftbound: 'Dominio', pokemon: 'Energia' };
 
 type SortMode = 'recent' | 'name' | 'price' | 'set' | 'number';
 const SORT_KEY = 'settings:binderSort';
@@ -54,7 +55,9 @@ export default function BinderScreen() {
   const params = useLocalSearchParams<{ game?: string }>();
   const game = getGame(params.game);
   const { width } = useWindowDimensions();
-  const [allCards, setAllCards] = useState<BinderCard[]>([]);
+  /** Every row of the game, cards wanted by a deck but not owned included. */
+  const [everyCard, setEveryCard] = useState<BinderCard[]>([]);
+  const allCards = useMemo(() => everyCard.filter((card) => card.quantity > 0), [everyCard]);
   const [groups, setGroups] = useState<CardGroup[]>([]);
   const [groupContents, setGroupContents] = useState<Map<number, GroupSections>>(() => new Map());
   const [sections, setSections] = useState<GroupSection[]>([]);
@@ -71,7 +74,10 @@ export default function BinderScreen() {
   const [color, setColor] = useState('all');
   const [cardType, setCardType] = useState('all');
   const [family, setFamily] = useState('all');
-  const [openFilter, setOpenFilter] = useState<'set' | 'type' | 'subtype' | null>(null);
+  const [gameFilters, setGameFilters] = useState<GameFilters>(NO_FILTERS);
+  const [gameData, setGameData] = useState<Map<string, CardData>>(() => new Map());
+  const [loadingData, setLoadingData] = useState(false);
+  const [openFilter, setOpenFilter] = useState<'set' | 'type' | 'subtype' | 'archetype' | 'legality' | null>(null);
   const [priceSource, setPriceSource] = useState<PriceSource>('cardmarket');
   const [sort, setSort] = useState<SortMode>('recent');
   const [showSort, setShowSort] = useState(false);
@@ -99,9 +105,9 @@ export default function BinderScreen() {
 
   const refresh = useCallback(async () => {
     const [found, foundGroups, contents, foundSections] = await Promise.all([
-      listCards(db, game.id), listGroups(db, game.id), listGroupContents(db, game.id), listSections(db, game.id),
+      listCards(db, game.id, true), listGroups(db, game.id), listGroupContents(db, game.id), listSections(db, game.id),
     ]);
-    setAllCards(found);
+    setEveryCard(found);
     setGroups(foundGroups);
     setGroupContents(contents);
     setSections(foundSections);
@@ -124,12 +130,13 @@ export default function BinderScreen() {
    */
   const cards = useMemo<ShownCard[]>(() => {
     if (!activeGroup) return allCards;
-    const contents = groupContents.get(activeGroup.id)?.get(activeSectionId);
-    if (!contents) return [];
-    return allCards
-      .filter((card) => contents.has(card.id))
-      .map((card) => ({ ...card, quantity: contents.get(card.id) ?? 1, owned: card.quantity }));
-  }, [allCards, activeGroup, groupContents, activeSectionId]);
+    // Another printing of the same card counts as owned too.
+    const rows = new Map(deckRows(everyCard, groupContents.get(activeGroup.id), groupSections).filter((row) => row.sectionId === activeSectionId).map((row) => [row.card.id, row]));
+    return everyCard.flatMap((card) => {
+      const row = rows.get(card.id);
+      return row ? [{ ...card, quantity: row.copies, owned: row.owned }] : [];
+    });
+  }, [allCards, everyCard, activeGroup, groupContents, groupSections, activeSectionId]);
   const missingCopies = inGroup ? cards.reduce((sum, card) => sum + Math.max(0, card.quantity - (card.owned ?? card.quantity)), 0) : 0;
 
   const showNotice = (text: string) => {
@@ -163,6 +170,29 @@ export default function BinderScreen() {
   };
 
   useFocusEffect(useCallback(() => { void refresh(); }, [refresh]));
+
+  // Levels, text and legality are read when something on screen needs them: the filters or a deck.
+  const format = activeGroup?.format ?? null;
+  const needsData = showFilters || format !== null || [gameFilters.cost, gameFilters.attribute, gameFilters.archetype, gameFilters.legality].some((value) => value !== 'all');
+  const dataKey = needsData ? cards.map(dataKeyOf).join('|') : '';
+  useEffect(() => {
+    if (!dataKey) return undefined;
+    let active = true;
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- shows that the answer is on its way.
+    setLoadingData(true);
+    loadGameData(db, cards)
+      .then((found) => { if (active) setGameData((current) => new Map([...current, ...found])); })
+      .catch((error) => console.warn('Card data not available', error))
+      .finally(() => { if (active) setLoadingData(false); });
+    return () => { active = false; };
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- dataKey stands for the cards.
+  }, [db, dataKey]);
+  const dataOf = useCallback((card: BinderCard) => gameData.get(dataKeyOf(card) ?? ''), [gameData]);
+  const dataFacets = useMemo(() => gameFacets(game.id, cards.map(dataOf)), [game.id, cards, dataOf]);
+  /** One object per card, kept while nothing changes, for the memoized tiles. */
+  const marks = useMemo(() => new Map(cards.map((card) => [card.id, legalityMark(dataOf(card), format)])), [cards, dataOf, format]);
+  /** Cards used by at least one collection. */
+  const collected = useMemo(() => new Set([...groupContents.values()].flatMap((group) => [...group.values()].flatMap((list) => [...list.keys()]))), [groupContents]);
 
   // Types and search text worked out once per card, not at every keystroke or filter change.
   const details = useMemo(() => new Map(cards.map((card) => [card.id, {
@@ -198,9 +228,14 @@ export default function BinderScreen() {
 
   const colorOptions = game.id === 'magic'
     ? MAGIC_COLORS
-    : game.id === 'onepiece' ? facets.colors.map((value) => ({ value, label: ONEPIECE_COLORS[value] ?? value })) : [];
+    : game.id === 'yugioh' ? [] : facets.colors.map((value) => ({ value, label: colorLabel(value) }));
 
-  const activeFilters = [rarity, expansion, color, cardType, family].filter((value) => value !== 'all').length;
+  const activeFilters = [rarity, expansion, color, cardType, family, ...Object.values(gameFilters)].filter((value) => value !== 'all').length;
+
+  const { prices, marketPrices, hasCardTrader } = useBinderPrices(db, everyCard, setEveryCard);
+  const source: PriceSource = priceSource === 'cardtrader' && hasCardTrader ? 'cardtrader' : 'cardmarket';
+  // One price object per card, kept while the prices do not change: the memoized tiles stay as they are.
+  const priceMap = useMemo(() => new Map<number, ShownPrice | undefined>(cards.map((card) => [card.id, shownPrice(source, card, marketPrices, prices)])), [cards, source, marketPrices, prices]);
 
   const filtered = useMemo(() => {
     const q = normalizeText(query);
@@ -211,16 +246,12 @@ export default function BinderScreen() {
         && (expansion === 'all' || card.setName === expansion)
         && (color === 'all' || card.colors?.includes(color))
         && (cardType === 'all' || info.types.includes(cardType))
-        && (family === 'all' || info.subtypes.includes(family));
+        && (family === 'all' || info.subtypes.includes(family))
+        && passesGameFilters(game.id, gameFilters, { data: dataOf(card), price: priceMap.get(card.id)?.price, quantity: card.quantity, inCollection: collected.has(card.id) });
     });
-  }, [cards, query, rarity, expansion, color, cardType, family, detailsOf]);
-
-  const { prices, marketPrices, hasCardTrader } = useBinderPrices(db, allCards, setAllCards);
+  }, [cards, query, rarity, expansion, color, cardType, family, detailsOf, game.id, gameFilters, dataOf, priceMap, collected]);
 
   const totalCopies = cards.reduce((sum, card) => sum + card.quantity, 0);
-  const source: PriceSource = priceSource === 'cardtrader' && hasCardTrader ? 'cardtrader' : 'cardmarket';
-  // One price object per card, kept while the prices do not change: the memoized tiles stay as they are.
-  const priceMap = useMemo(() => new Map<number, ShownPrice | undefined>(cards.map((card) => [card.id, shownPrice(source, card, marketPrices, prices)])), [cards, source, marketPrices, prices]);
   const priceOf = useCallback((card: BinderCard) => priceMap.get(card.id), [priceMap]);
   const loadedPrices = source === 'cardtrader' ? prices : marketPrices;
   // No total when no card has a price (e.g. One Piece on Cardmarket).
@@ -254,7 +285,8 @@ export default function BinderScreen() {
     return list;
   }, [filtered, sort, priceOf]);
 
-  const resetFilters = () => { setRarity('all'); setExpansion('all'); setColor('all'); setCardType('all'); setFamily('all'); setOpenFilter(null); };
+  const resetFilters = () => { setRarity('all'); setExpansion('all'); setColor('all'); setCardType('all'); setFamily('all'); setGameFilters(NO_FILTERS); setOpenFilter(null); };
+  const setGameFilter = (key: keyof GameFilters) => (value: string) => { setGameFilters((current) => ({ ...current, [key]: value })); setOpenFilter(null); };
 
   const toggleSelected = useCallback((card: BinderCard) => setSelection((current) => {
     const next = new Set(current);
@@ -306,7 +338,7 @@ export default function BinderScreen() {
       await setGroupQuantity(db, groupId, card.id, card.quantity + delta, sectionId);
       return;
     }
-    setAllCards((current) => current.map((item) => (item.id === card.id ? { ...item, quantity: item.quantity + delta } : item)));
+    setEveryCard((current) => current.map((item) => (item.id === card.id ? { ...item, quantity: item.quantity + delta } : item)));
     await setCardQuantity(db, card.id, card.quantity + delta);
   };
   // The list rows get one function that always calls the latest changeQuantity, so they need not redraw.
@@ -336,7 +368,7 @@ export default function BinderScreen() {
         right={<ScanButton color={game.color} accessibilityLabel={`Scansiona carte ${game.label}`} onPress={() => router.push({ pathname: '/camera', params: { game: game.id } })} />}
       />
 
-      {allCards.length > 0 && !selecting && (
+      {!selecting && (
         <GroupBar
           groups={groups}
           activeId={activeGroup?.id ?? null}
@@ -401,6 +433,16 @@ export default function BinderScreen() {
         >
           <Text style={styles.addButtonText}>{activeGroup ? `＋ Scegli dalla collezione` : '＋ Aggiungi carta'}</Text>
         </Pressable>
+        {activeGroup ? (
+          <View style={styles.sourceRow}>
+            <Chip label={format ? `Deck ${formatLabel(game.id, format)}: controllo e strumenti ›` : 'Strumenti deck ›'} active={format !== null} color={game.color} onPress={() => router.push({ pathname: '/deck', params: { game: game.id, group: String(activeGroup.id) } })} />
+            <Chip label="＋ Carta che non ho" active={false} onPress={() => router.push({ pathname: '/add-card', params: { game: game.id, groupId: String(activeGroup.id), sectionId: String(activeSectionId) } })} />
+          </View>
+        ) : allCards.length > 0 && (
+          <View style={styles.sourceRow}>
+            <Chip label="Completamento set ›" active={false} onPress={() => router.push({ pathname: '/sets', params: { game: game.id } })} />
+          </View>
+        )}
       </View>
 
       {notice && <Text style={[styles.notice, { borderColor: game.color }]}>{notice}</Text>}
@@ -478,7 +520,7 @@ export default function BinderScreen() {
           {showFilters && !selecting && (
             <View style={styles.filters}>
               <FilterRow label="Rarità" value={rarity} onChange={setRarity} options={facets.rarities.map((v) => ({ value: v, label: v }))} color={game.color} />
-              <FilterRow label="Colore" value={color} onChange={setColor} options={colorOptions} color={game.color} />
+              <FilterRow label={COLOR_TITLE[game.id] ?? 'Colore'} value={color} onChange={setColor} options={colorOptions} color={game.color} />
               <FilterMenu
                 label="Set" value={expansion} values={facets.expansions} count={(v) => facets.counts.set.get(v) ?? 0}
                 open={openFilter === 'set'} onToggle={() => setOpenFilter(openFilter === 'set' ? null : 'set')}
@@ -494,6 +536,19 @@ export default function BinderScreen() {
                 open={openFilter === 'subtype'} onToggle={() => setOpenFilter(openFilter === 'subtype' ? null : 'subtype')}
                 onChange={(v) => { setFamily(v); setOpenFilter(null); }}
               />
+              {loadingData && dataFacets.legality.length === 0 && dataFacets.cost.length === 0 && <Text style={type.caption}>Carico costi, livelli e formati…</Text>}
+              <FilterRow label={COST_LABEL[game.id]} value={gameFilters.cost} onChange={setGameFilter('cost')} options={dataFacets.cost.map((v) => ({ value: v, label: v }))} color={game.color} />
+              <FilterRow label="Attributo" value={gameFilters.attribute} onChange={setGameFilter('attribute')} options={dataFacets.attribute.map((v) => ({ value: v, label: v }))} color={game.color} />
+              <FilterMenu
+                label="Archetipo" value={gameFilters.archetype} values={dataFacets.archetype} count={(v) => dataFacets.counts.archetype.get(v) ?? 0}
+                open={openFilter === 'archetype'} onToggle={() => setOpenFilter(openFilter === 'archetype' ? null : 'archetype')} onChange={setGameFilter('archetype')}
+              />
+              <FilterMenu
+                label="Formato" value={gameFilters.legality} values={dataFacets.legality} count={(v) => dataFacets.counts.legality.get(v) ?? 0}
+                open={openFilter === 'legality'} onToggle={() => setOpenFilter(openFilter === 'legality' ? null : 'legality')} onChange={setGameFilter('legality')}
+              />
+              <FilterRow label="Prezzo" value={gameFilters.price} onChange={setGameFilter('price')} options={PRICE_BANDS} color={game.color} />
+              {!inGroup && <FilterRow label="Uso" value={gameFilters.use} onChange={setGameFilter('use')} options={USES} color={game.color} />}
             </View>
           )}
         </>
@@ -514,9 +569,9 @@ export default function BinderScreen() {
         showsVerticalScrollIndicator={false}
         ListHeaderComponent={header}
         renderItem={({ item }) => viewMode === 'grid'
-          ? <GridCard card={item} deck={inGroup} game={game} width={tileWidth} price={priceOf(item)} selected={selection.has(item.id)} selecting={selecting} onPress={openCard} onLongPress={toggleSelected} />
-          : <ListCard card={item} deck={inGroup} game={game} price={priceOf(item)} selected={selection.has(item.id)} selecting={selecting} onPress={openCard} onLongPress={toggleSelected} onQuantity={onQuantity} />}
-        ListEmptyComponent={allCards.length === 0 ? <EmptyBinder game={game} /> : activeGroup && cards.length === 0 ? (
+          ? <GridCard card={item} deck={inGroup} mark={marks.get(item.id)} game={game} width={tileWidth} price={priceOf(item)} selected={selection.has(item.id)} selecting={selecting} onPress={openCard} onLongPress={toggleSelected} />
+          : <ListCard card={item} deck={inGroup} mark={marks.get(item.id)} game={game} price={priceOf(item)} selected={selection.has(item.id)} selecting={selecting} onPress={openCard} onLongPress={toggleSelected} onQuantity={onQuantity} />}
+        ListEmptyComponent={allCards.length === 0 && !activeGroup ? <EmptyBinder game={game} /> : activeGroup && cards.length === 0 ? (
           <View style={styles.noResults}>
             <Text style={type.heading}>{activeSection || groupSections.length ? `«${sectionName}» è vuota` : `${groupLabel(activeGroup)} è vuota`}</Text>
             <Text style={[type.body, styles.centerText]}>Scegli le carte dalla tua collezione.</Text>

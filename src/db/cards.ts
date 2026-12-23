@@ -2,6 +2,7 @@ import type { SQLiteDatabase } from 'expo-sqlite';
 import { File } from 'expo-file-system';
 import { Platform } from 'react-native';
 import { initializeYugiohIndexTables } from '../catalog/yugiohIndex';
+import { forgetHistory, initializeHistoryTables } from './history';
 import { forgetCardInGroups, initializeGroupTables, moveGroupMemberships } from './groups';
 
 export const GAMES = [
@@ -9,6 +10,8 @@ export const GAMES = [
   { id: 'yugioh', label: 'Yu-Gi-Oh!', fullLabel: 'Yu-Gi-Oh! TCG', shortLabel: 'YGO', color: '#C7B2F0', surface: '#26223A', border: '#3E3660', symbol: '◈' },
   { id: 'onepiece', label: 'One Piece', fullLabel: 'One Piece Card Game', shortLabel: 'OP', color: '#F2A28F', surface: '#33231F', border: '#5A3A33', symbol: '☠' },
   { id: 'pokemon', label: 'Pokémon', fullLabel: 'Pokémon GCC', shortLabel: 'PKM', color: '#F0CD72', surface: '#322B1A', border: '#57492A', symbol: '◓' },
+  { id: 'lorcana', label: 'Lorcana', fullLabel: 'Disney Lorcana', shortLabel: 'LOR', color: '#8DB8F0', surface: '#1C2738', border: '#2F4563', symbol: '❖' },
+  { id: 'riftbound', label: 'Riftbound', fullLabel: 'Riftbound: League of Legends', shortLabel: 'RB', color: '#E3A8CF', surface: '#33202E', border: '#5A3850', symbol: '✶' },
 ] as const;
 
 export type GameId = (typeof GAMES)[number]['id'];
@@ -42,8 +45,16 @@ export const LANGUAGES = [
   { id: 'ja', label: 'Giapponese' },
 ] as const;
 
+/** Games printed in few languages. */
+const PRINTED_IN: Partial<Record<GameId, readonly string[]>> = {
+  onepiece: ['en', 'ja', 'fr'],
+  lorcana: ['it', 'en', 'fr', 'de', 'ja'],
+  riftbound: ['en', 'fr'],
+};
+
 export function languagesFor(game: GameId) {
-  return game === 'onepiece' ? LANGUAGES.filter((language) => ['en', 'ja', 'fr'].includes(language.id)) : LANGUAGES;
+  const printed = PRINTED_IN[game];
+  return printed ? LANGUAGES.filter((language) => printed.includes(language.id)) : LANGUAGES;
 }
 
 export type BinderCard = {
@@ -171,15 +182,23 @@ export async function initializeDatabase(db: SQLiteDatabase) {
   ]) {
     if (!existingColumns.has(name)) await db.execAsync(`ALTER TABLE cards ADD COLUMN ${name} ${definition}`);
   }
+  // What a card does in play (text, legality…), kept for offline use: see catalog/gameData.ts.
+  await db.execAsync('CREATE TABLE IF NOT EXISTS card_data (id TEXT PRIMARY KEY, data TEXT NOT NULL, updated_at INTEGER NOT NULL)');
+  await initializeHistoryTables(db);
   await initializeGroupTables(db);
+  await pruneWantedCards(db);
   await initializeYugiohIndexTables(db);
 }
 
-/** All cards, newest first; with a game, only that binder's. */
-export async function listCards(db: SQLiteDatabase, game?: GameId): Promise<BinderCard[]> {
+/**
+ * All cards, newest first; with a game, only that binder's. Cards wanted by a deck but not owned are
+ * rows with no copies: left out unless asked for.
+ */
+export async function listCards(db: SQLiteDatabase, game?: GameId, withWanted = false): Promise<BinderCard[]> {
+  const owned = withWanted ? '' : 'AND quantity > 0';
   const rows = game
-    ? await db.getAllAsync<CardRow>('SELECT * FROM cards WHERE game = ? ORDER BY created_at DESC, id DESC', game)
-    : await db.getAllAsync<CardRow>('SELECT * FROM cards ORDER BY created_at DESC, id DESC');
+    ? await db.getAllAsync<CardRow>(`SELECT * FROM cards WHERE game = ? ${owned} ORDER BY created_at DESC, id DESC`, game)
+    : await db.getAllAsync<CardRow>(`SELECT * FROM cards WHERE 1 ${owned} ORDER BY created_at DESC, id DESC`);
   return rows.map(mapCard);
 }
 
@@ -241,10 +260,31 @@ export async function addOrMergeCard(db: SQLiteDatabase, card: NewCard): Promise
     await addCard(db, card);
     return false;
   }
+  if (same.quantity === 0) {
+    // Wanted by a deck until now: it enters the binder today, with the picture just downloaded.
+    await db.runAsync('UPDATE cards SET quantity = ?, image_uri = COALESCE(?, image_uri), created_at = CURRENT_TIMESTAMP WHERE id = ?', card.quantity, card.imageUri, same.id);
+    if (card.imageUri && same.imageUri && card.imageUri !== same.imageUri) deleteLocalImage(same.imageUri);
+    return false;
+  }
   await db.runAsync('UPDATE cards SET quantity = quantity + ? WHERE id = ?', card.quantity, same.id);
   // The new download is not needed: the row keeps its own image.
   if (card.imageUri && card.imageUri !== same.imageUri) deleteLocalImage(card.imageUri);
   return true;
+}
+
+/**
+ * The row of a card a deck wants but the binder does not have (no copies). An identical copy, owned or
+ * wanted, is used as it is. Returns its id.
+ */
+export async function addWantedCard(db: SQLiteDatabase, card: NewCard): Promise<number> {
+  const same = await findSameCopy(db, card);
+  return same ? same.id : addCard(db, { ...card, quantity: 0 });
+}
+
+/** Wanted cards that no collection holds any more disappear. */
+export async function pruneWantedCards(db: SQLiteDatabase): Promise<void> {
+  const rows = await db.getAllAsync<{ id: number }>('SELECT id FROM cards WHERE quantity = 0 AND id NOT IN (SELECT card_id FROM group_cards)');
+  await removeCards(db, rows.map((row) => row.id));
 }
 
 /** Replaces the picture of a saved card (e.g. CardTrader's image of its exact version). */
@@ -268,14 +308,15 @@ export async function removeCards(db: SQLiteDatabase, ids: number[]): Promise<vo
   for (const id of ids) await removeCard(db, id);
 }
 
-export async function addCard(db: SQLiteDatabase, card: NewCard): Promise<void> {
-  await db.runAsync(
+export async function addCard(db: SQLiteDatabase, card: NewCard): Promise<number> {
+  const result = await db.runAsync(
     `INSERT INTO cards (
       game, name, name_en, name_it, external_id, source, language, set_name, collector_number, rarity,
       color_identity, type_line, quantity, condition, foil, purchase_price, market_value, image_uri
     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     ...cardParams(card),
   );
+  return result.lastInsertRowId;
 }
 
 /**
@@ -292,6 +333,9 @@ export async function updateCard(db: SQLiteDatabase, card: BinderCard): Promise<
     return same.id;
   }
   const previous = await getCard(db, card.id);
+  // Another printing has another price: its trend starts again.
+  if (previous && samePriceKey(previous) !== samePriceKey(card)) await forgetHistory(db, card.id);
+  if (previous?.quantity === 0 && card.quantity > 0) await db.runAsync('UPDATE cards SET created_at = CURRENT_TIMESTAMP WHERE id = ?', card.id);
   await db.runAsync(
     `UPDATE cards SET
       game = ?, name = ?, name_en = ?, name_it = ?, external_id = ?, source = ?, language = ?, set_name = ?,
@@ -305,9 +349,16 @@ export async function updateCard(db: SQLiteDatabase, card: BinderCard): Promise<
   return card.id;
 }
 
+/** What decides the price of a copy. */
+const samePriceKey = (card: BinderCard) => [card.externalId, card.setName, card.collectorNumber, card.rarity, card.language, card.condition, card.foil].join('|');
+
+/**
+ * Removes a card from the binder, its collections and the price history.
+ */
 export async function removeCard(db: SQLiteDatabase, id: number): Promise<void> {
   const card = await getCard(db, id);
   await db.runAsync('DELETE FROM cards WHERE id = ?', id);
+  await forgetHistory(db, id);
   await forgetCardInGroups(db, id);
   if (card?.imageUri) deleteLocalImage(card.imageUri);
 }

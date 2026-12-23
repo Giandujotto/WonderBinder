@@ -5,17 +5,19 @@ import Storage from 'expo-sqlite/kv-store';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { ActivityIndicator, KeyboardAvoidingView, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import { notify } from '../src/dialogs';
-import { addOrMergeCard, CONDITIONS, GAMES, getCard, getGame, languagesFor, updateCard, type BinderCard, type GameId, type NewCard } from '../src/db/cards';
+import { addOrMergeCard, addWantedCard, CONDITIONS, GAMES, getCard, getGame, languagesFor, updateCard, type BinderCard, type GameId, type NewCard } from '../src/db/cards';
 import { useCatalogProviders } from '../src/catalog';
 import { getCardmarketPrices, marketLabel, type MarketPrice } from '../src/catalog/cardmarket';
+import { findPrinting } from '../src/catalog/relink';
 import { bestPrinting, catalogFields, catalogImage, storedCatalogCard } from '../src/catalog/save';
 import type { CatalogCard, CatalogPrinting } from '../src/catalog/types';
 import { onlyFoil, printingInLanguage, versionKeyOf, versionsOf } from '../src/catalog/versions';
 import { promoVersions, regularVersion, foldedPromoSets } from '../src/catalog/promos';
 import { CardArt, Chip, ScanButton, ScreenHeader, SectionLabel } from '../src/components/ui';
+import { ArtViewer, CardInfoPanel, useCardData } from '../src/components/CardInfo';
 import { Dropdown } from '../src/components/Dropdown';
 import { groupLabel } from '../src/components/Groups';
-import { groupsOfCard, leaveGroup, listGroups, setGroupQuantity, type CardGroup } from '../src/db/groups';
+import { groupsOfCard, leaveGroup, listGroupContents, listGroups, MAIN_SECTION, setGroupQuantity, type CardGroup } from '../src/db/groups';
 import { useHiddenGames } from '../src/games';
 import { colors, radius, type } from '../src/theme';
 
@@ -29,7 +31,9 @@ export default function AddCardScreen() {
   const db = useSQLiteContext();
   const providers = useCatalogProviders();
   const hiddenGames = useHiddenGames();
-  const params = useLocalSearchParams<{ game?: string; cardId?: string }>();
+  const params = useLocalSearchParams<{ game?: string; cardId?: string; groupId?: string; sectionId?: string }>();
+  /** Set when a deck asks for a card that is not in the binder: it is saved as a card to get. */
+  const wantedFor = params.groupId ? Number(params.groupId) : null;
   const editingId = params.cardId ? Number(params.cardId) : null;
   const isEditing = editingId !== null && Number.isFinite(editingId);
 
@@ -85,7 +89,7 @@ export default function AddCardScreen() {
       setName(card.name);
       setManualSet(card.setName ?? '');
       setCollectorNumber(card.collectorNumber ?? '');
-      setQuantity(card.quantity);
+      setQuantity(Math.max(1, card.quantity));
       setCondition(card.condition);
       setFoil(card.foil);
       setLanguage(card.language);
@@ -95,6 +99,13 @@ export default function AddCardScreen() {
         keepLanguage.current = true;
         setPrintingsLoading(true);
         setSelected(catalogCard);
+      } else {
+        // Saved without its catalog id: found again by name, set and number, and linked when it is saved.
+        void findPrinting(card, providers[card.game]).then((found) => {
+          if (!found) return;
+          keepLanguage.current = Boolean(card.language);
+          setSelected((current) => current ?? found);
+        }).catch(() => undefined);
       }
       void getCardmarketPrices([card]).then((prices) => setMarket(prices[card.id] ?? null)).catch(() => undefined);
       void Promise.all([listGroups(db, card.game), groupsOfCard(db, card.id)]).then(([found, member]) => {
@@ -102,7 +113,7 @@ export default function AddCardScreen() {
         setMemberships(member);
       }).catch(() => undefined);
     });
-  }, [db, editingId, isEditing]);
+  }, [db, editingId, isEditing, providers]);
 
   // Debounced catalog search.
   useEffect(() => {
@@ -220,6 +231,13 @@ export default function AddCardScreen() {
     setOpenMenu(null);
   };
 
+  /** Text and legality of the card on screen. */
+  const shownFields = selected ? catalogFields(game, provider, printing ?? selected) : null;
+  const cardData = useCardData(shownFields ? { ...shownFields, game } : null);
+  const [viewing, setViewing] = useState(false);
+  /** A card a deck wants, opened from it: saving it means it was found. */
+  const isWanted = existing?.quantity === 0;
+
   const hasQuery = query.trim().length >= 2;
   const visibleResults = hasQuery ? results : [];
 
@@ -302,7 +320,20 @@ export default function AddCardScreen() {
       let imageUri: string | null = existing?.imageUri ?? null;
       // A remote picture is downloaded again only when it is the catalog's own (an earlier download
       // failed): CardTrader's picture of the exact version stays.
-      if (chosen && (!samePrinting || !imageUri || imageUri === chosen.imageUrl)) imageUri = (await catalogImage(chosen)) ?? imageUri;
+      // A card only wanted has no copy to picture yet: its catalog address is enough.
+      if (chosen && wantedFor === null && (!samePrinting || !imageUri || imageUri === chosen.imageUrl)) imageUri = (await catalogImage(chosen)) ?? imageUri;
+
+      if (wantedFor !== null) {
+        const id = await addWantedCard(db, {
+          game, name: displayName, nameEn: null, nameIt: null, externalId: null, source: null, setName: null, collectorNumber: null, rarity: null,
+          colors: null, typeLine: null, purchasePrice: null, marketValue: null, ...fields, ...copy, imageUri: chosen?.imageUrl ?? null,
+        });
+        const sectionId = Number(params.sectionId ?? MAIN_SECTION);
+        const already = (await listGroupContents(db, game)).get(wantedFor)?.get(sectionId)?.get(id) ?? 0;
+        await setGroupQuantity(db, wantedFor, id, already + quantity, sectionId);
+        router.back();
+        return;
+      }
 
       let merged = false;
       if (existing) {
@@ -349,10 +380,10 @@ export default function AddCardScreen() {
     <SafeAreaView style={styles.safeArea} edges={['top', 'bottom']}>
       <KeyboardAvoidingView style={styles.flex} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
         <View style={styles.headerWrap}>
-          <ScreenHeader eyebrow={isEditing ? 'MODIFICA' : 'NUOVA CARTA'} title={isEditing ? 'Modifica carta' : 'Aggiungi carta'} />
+          <ScreenHeader eyebrow={isEditing ? 'MODIFICA' : 'NUOVA CARTA'} title={isWanted ? 'Carta da trovare' : isEditing ? 'Modifica carta' : wantedFor !== null ? 'Carta che non ho' : 'Aggiungi carta'} />
         </View>
         <ScrollView contentContainerStyle={styles.content} keyboardShouldPersistTaps="handled" showsVerticalScrollIndicator={false}>
-          {!isEditing && (
+          {!isEditing && wantedFor === null && (
             <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.gameRow}>
               {GAMES.filter((item) => item.id === game || !hiddenGames?.has(item.id)).map((item) => (
                 <Chip key={item.id} label={`${item.symbol}  ${item.label}`} active={game === item.id} color={item.color} onPress={() => switchGame(item.id)} />
@@ -426,7 +457,10 @@ export default function AddCardScreen() {
           {selected && (
             <View style={[styles.selectedPanel, { borderColor: currentGame.border }]}>
               <View style={styles.selectedTop}>
-                <CardArt uri={printing?.imageUrl ?? selected.imageUrl} game={currentGame} width={112} />
+                <Pressable onPress={() => setViewing(true)} accessibilityRole="button" accessibilityLabel="Ingrandisci la carta">
+                  <CardArt uri={printing?.imageUrl ?? selected.imageUrl} game={currentGame} width={112} />
+                  <Text style={styles.enlarge}>Ingrandisci</Text>
+                </Pressable>
                 <View style={styles.selectedCopy}>
                   <Text style={[type.eyebrow, { color: currentGame.color }]}>DAL CATALOGO</Text>
                   <Text style={styles.selectedName}>{shownName}</Text>
@@ -525,6 +559,9 @@ export default function AddCardScreen() {
             </View>
           )}
 
+          {selected && <CardInfoPanel data={cardData} game={currentGame} />}
+          {selected && <ArtViewer visible={viewing} onClose={() => setViewing(false)} name={shownName ?? selected.name} imageUrl={printing?.imageUrl ?? selected.imageUrl} data={cardData} game={currentGame} />}
+
           {/* Copy details */}
           <View style={styles.formBlock}>
             <SectionLabel>LA TUA COPIA</SectionLabel>
@@ -595,8 +632,8 @@ export default function AddCardScreen() {
         </ScrollView>
 
         <View style={styles.footer}>
-          <Pressable onPress={save} disabled={saving} style={({ pressed }) => [styles.saveButton, { backgroundColor: currentGame.color }, (saving || pressed) && styles.pressed]}>
-            {saving ? <ActivityIndicator color={colors.accentInk} /> : <Text style={styles.saveButtonText}>{isEditing ? 'Salva modifiche' : 'Aggiungi al raccoglitore'}</Text>}
+          <Pressable onPress={save} disabled={saving} accessibilityRole="button" style={({ pressed }) => [styles.saveButton, { backgroundColor: currentGame.color }, (saving || pressed) && styles.pressed]}>
+            {saving ? <ActivityIndicator color={colors.accentInk} /> : <Text style={styles.saveButtonText}>{isWanted ? 'Ce l’ho: metti nel raccoglitore' : isEditing ? 'Salva modifiche' : wantedFor !== null ? 'Aggiungi alla raccolta' : 'Aggiungi al raccoglitore'}</Text>}
           </Pressable>
         </View>
       </KeyboardAvoidingView>
@@ -634,6 +671,7 @@ const styles = StyleSheet.create({
   attribution: { color: colors.muted, fontSize: 11, marginTop: 10 },
   selectedPanel: { backgroundColor: colors.surface, borderRadius: radius.lg, borderWidth: 1, padding: 14, marginBottom: 22 },
   selectedTop: { flexDirection: 'row', gap: 14 },
+  enlarge: { ...type.caption, textAlign: 'center', marginTop: 6 },
   selectedCopy: { flex: 1, minWidth: 0 },
   selectedName: { color: colors.text, fontSize: 19, fontWeight: '800', marginTop: 6 },
   selectedAlt: { color: colors.textSecondary, fontSize: 13, marginTop: 3, fontStyle: 'italic' },

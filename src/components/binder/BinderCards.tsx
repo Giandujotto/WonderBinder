@@ -26,6 +26,8 @@ function priceText(match: ShownPrice | undefined) {
 type CardProps = {
   card: ShownCard;
   deck: boolean;
+  /** "BANDITA", "LIM. 1"… in a deck with a format. */
+  mark?: { label: string; severe: boolean } | null;
   game: Game;
   price: ShownPrice | undefined;
   selected: boolean;
@@ -42,7 +44,7 @@ function SelectMark({ selected, color }: { selected: boolean; color: string }) {
   );
 }
 
-export const GridCard = memo(function GridCard({ card, deck, game, width, price, selected, selecting, onPress, onLongPress }: CardProps & { width: number }) {
+export const GridCard = memo(function GridCard({ card, deck, mark, game, width, price, selected, selecting, onPress, onLongPress }: CardProps & { width: number }) {
   const priceLabel = priceText(price);
   return (
     <Pressable onPress={() => onPress(card)} onLongPress={() => onLongPress(card)} delayLongPress={400} style={({ pressed }) => [styles.gridCard, { width }, pressed && styles.pressed]} accessibilityLabel={`${card.name}, ${card.quantity} copie`} accessibilityState={{ selected }}>
@@ -51,6 +53,7 @@ export const GridCard = memo(function GridCard({ card, deck, game, width, price,
         {deck ? (
           <View style={[styles.qtyBadge, missingOf(card) > 0 && styles.qtyMissing]}><Text style={styles.qtyText}>{Math.min(card.owned ?? card.quantity, card.quantity)}/{card.quantity}</Text></View>
         ) : card.quantity > 1 && <View style={styles.qtyBadge}><Text style={styles.qtyText}>×{card.quantity}</Text></View>}
+        {mark && <View style={[styles.legalMark, mark.severe && styles.qtyMissing]}><Text style={styles.legalText}>{mark.label}</Text></View>}
         {selecting && <View style={styles.selectCorner}><SelectMark selected={selected} color={game.color} /></View>}
       </View>
       <Text style={styles.gridName} numberOfLines={1}>{card.name}</Text>
@@ -59,7 +62,7 @@ export const GridCard = memo(function GridCard({ card, deck, game, width, price,
   );
 });
 
-export const ListCard = memo(function ListCard({ card, deck, game, price, selected, selecting, onPress, onLongPress, onQuantity }: CardProps & { onQuantity: (card: ShownCard, delta: number) => void }) {
+export const ListCard = memo(function ListCard({ card, deck, mark, game, price, selected, selecting, onPress, onLongPress, onQuantity }: CardProps & { onQuantity: (card: ShownCard, delta: number) => void }) {
   const priceLabel = priceText(price);
   const altName = card.nameEn && card.nameEn !== card.name ? card.nameEn : null;
   return (
@@ -73,6 +76,7 @@ export const ListCard = memo(function ListCard({ card, deck, game, price, select
           {[card.setName ?? 'Set non indicato', card.collectorNumber, card.language?.toUpperCase()].filter(Boolean).join(' · ')}
         </Text>
         <Text style={styles.listMeta} numberOfLines={1}>{[card.rarity, card.condition, card.foil ? 'Foil' : null].filter(Boolean).join(' · ')}</Text>
+        {mark && <Text style={[styles.listMeta, { color: mark.severe ? colors.danger : '#F0CE7F', fontWeight: '800' }]}>{mark.label}</Text>}
         {deck && (
           <Text style={[styles.listMeta, missingOf(card) > 0 && { color: colors.danger }]} numberOfLines={1}>
             {missingOf(card) > 0 ? `Ne hai ${card.owned ?? 0} · mancano ${missingOf(card)}` : `Ne hai ${card.owned ?? card.quantity}`}
@@ -118,6 +122,8 @@ const styles = StyleSheet.create({
   gridCard: { marginBottom: 16 },
   qtyBadge: { position: 'absolute', right: 5, bottom: 5, paddingHorizontal: 6, paddingVertical: 2, borderRadius: 6, backgroundColor: '#000000B0' },
   qtyMissing: { backgroundColor: '#B8433D' },
+  legalMark: { position: 'absolute', left: 5, bottom: 5, paddingHorizontal: 5, paddingVertical: 2, borderRadius: 6, backgroundColor: '#8A6414' },
+  legalText: { color: colors.text, fontSize: 9, fontWeight: '900' },
   qtyText: { color: colors.text, fontSize: 11, fontWeight: '900' },
   gridName: { color: colors.text, fontSize: 12, fontWeight: '700', marginTop: 6 },
   gridMeta: { color: colors.muted, fontSize: 11, marginTop: 1 },

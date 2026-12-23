@@ -7,7 +7,11 @@ import type { GameId } from './cards';
  * A card can sit in several collections and sections, each with its own number of copies (it may
  * be more than the copies owned: the app shows how many are missing).
  */
-export type CardGroup = { id: number; game: GameId; name: string; createdAt: string };
+export type CardGroup = {
+  id: number; game: GameId; name: string; createdAt: string;
+  /** The format a deck is checked against (see decks/formats.ts); null for a plain collection. */
+  format: string | null;
+};
 export type GroupSection = { id: number; groupId: number; name: string };
 /** The main part of every collection: cards outside any named section. */
 export const MAIN_SECTION = 0;
@@ -32,6 +36,8 @@ export async function initializeGroupTables(db: SQLiteDatabase) {
       position INTEGER NOT NULL DEFAULT 0
     );
   `);
+  const groupColumns = await db.getAllAsync<{ name: string }>('PRAGMA table_info(card_groups)');
+  if (!groupColumns.some((column) => column.name === 'format')) await db.execAsync('ALTER TABLE card_groups ADD COLUMN format TEXT');
   // Before sections a card had one row per group: rebuild the table with the section in the key.
   const columns = await db.getAllAsync<{ name: string }>('PRAGMA table_info(group_cards)');
   if (columns.length > 0 && !columns.some((column) => column.name === 'section_id')) {
@@ -64,11 +70,16 @@ export async function initializeGroupTables(db: SQLiteDatabase) {
   `);
 }
 
-type GroupRow = { id: number; game: GameId; name: string; created_at: string };
+type GroupRow = { id: number; game: GameId; name: string; created_at: string; format: string | null };
+
+/** Turns the deck checks on for a format, or off with null. */
+export async function setGroupFormat(db: SQLiteDatabase, id: number, format: string | null): Promise<void> {
+  await db.runAsync('UPDATE card_groups SET format = ? WHERE id = ?', format, id);
+}
 
 export async function listGroups(db: SQLiteDatabase, game: GameId): Promise<CardGroup[]> {
-  const rows = await db.getAllAsync<GroupRow>('SELECT id, game, name, created_at FROM card_groups WHERE game = ? ORDER BY created_at, id', game);
-  return rows.map((row) => ({ id: row.id, game: row.game, name: row.name, createdAt: row.created_at }));
+  const rows = await db.getAllAsync<GroupRow>('SELECT id, game, name, created_at, format FROM card_groups WHERE game = ? ORDER BY created_at, id', game);
+  return rows.map((row) => ({ id: row.id, game: row.game, name: row.name, createdAt: row.created_at, format: row.format }));
 }
 
 export async function createGroup(db: SQLiteDatabase, game: GameId, name: string): Promise<number> {

@@ -187,3 +187,155 @@ function editDistance(a: string, b: string) {
   }
   return previous[b.length];
 }
+
+// --- Names, for the games whose code needs a second check -----------------------------------------
+
+const letters = (value: string | undefined) => plain(value).replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
+
+/**
+ * Whether one of the names is written on a line. Whole words, so "Mew" is not found in "Mewtwo"; long
+ * names also with OCR typos. Lines about evolutions name another Pokémon and do not count.
+ */
+export function nameWritten(names: (string | undefined)[], lines: Pick<OcrLine, 'text'>[]): boolean {
+  const texts = lines
+    .filter((line) => !/evol\w* (from|da|di|de)\b|entwickelt/i.test(line.text))
+    .map((line) => ` ${letters(line.text)} `);
+  return names.some((name) => {
+    const wanted = letters(name);
+    if (wanted.replace(/ /g, '').length < 3) return false;
+    if (texts.some((text) => text.includes(` ${wanted} `))) return true;
+    if (wanted.length < 6) return false;
+    return texts.some((text) => {
+      const words = text.trim().split(' ');
+      const size = wanted.split(' ').length;
+      // Same number of words, or glued to the next one ("Charizardex").
+      for (let start = 0; start + size <= words.length; start += 1) {
+        const read = words.slice(start, start + size).join(' ');
+        if (Math.abs(read.length - wanted.length) <= 2 && editDistance(read, wanted) <= Math.floor(wanted.length / 6)) return true;
+      }
+      return false;
+    });
+  });
+}
+
+// --- Pokémon: "SVI IT 025/198" at the bottom left; before 2023 only "025/202" ----------------------
+
+const POKEMON_LANGUAGES: Record<string, string> = { EN: 'en', IT: 'it', '1T': 'it', LT: 'it', FR: 'fr', DE: 'de', ES: 'es', PT: 'pt' };
+/** Letters of special numbers: "TG12/TG30", "GG05/GG70", "SV12/SV94", "RC5/RC32"… */
+const POKEMON_PREFIX = /^(TG|GG|[S5]V|RC|[S5]H|[S5]L|RT|H)([0-9OISBL|]{1,3})$/;
+/** Promos before 2023 carry only their own number: "SWSH123", "SM34". */
+const POKEMON_PROMO = /(?:^|[^A-Z0-9])([S5]W[S5]H|HG[S5]{2}|[S5]M|XY|BW|DP)\s?([0-9OISB]{2,3})(?![0-9A-Z/])/;
+
+export type PokemonCode = {
+  /** Code of the set as in the catalog ("SVI"), when it was read. */
+  set?: string;
+  language?: string;
+  /** "25" or "TG12", without zeros in front. */
+  number: string;
+  /** The number after the slash. */
+  total?: number;
+  /** Letters of a special number, "" for ordinary ones. */
+  prefix: string;
+};
+
+function pokemonNumber(text: string): { prefix: string; value: number } | null {
+  const special = text.match(POKEMON_PREFIX);
+  const value = Number(digits(special ? special[2] : text));
+  if (!/\d/.test(digits(text)) || !Number.isInteger(value) || value <= 0 || value > 999) return null;
+  return { prefix: (special?.[1] ?? '').replace('5', 'S'), value };
+}
+
+/**
+ * The set code and language printed since 2023, among the real ones: "SVI IT", also as "SVIIT" or
+ * with look-alike letters ("5VI IT"), but not words of the rules text.
+ */
+export function readPokemonSet(text: string, codes: ReadonlySet<string>): { set: string; language: string; rest: string } | null {
+  const line = text.toUpperCase();
+  for (const match of line.matchAll(/(?=(?:^|[^A-Z0-9]|(?<=(?:^|[^A-Z0-9])[A-Z]))([A-Z0-9]{3})[\s.•·-]{0,2}(EN|IT|1T|LT|FR|DE|ES|PT)(?![A-Z]))/g)) {
+    const [, read, language] = match;
+    const set = codes.has(read) ? read : [...codes].find((code) => code.length === 3 && lookAlikeKey(code) === lookAlikeKey(read));
+    if (set) return { set, language: POKEMON_LANGUAGES[language], rest: line.slice(line.indexOf(read, match.index) + read.length).replace(/^[\s.•·-]*(EN|IT|1T|LT|FR|DE|ES|PT)/, ' ') };
+  }
+  return null;
+}
+
+/** Every possible card code in the text, the most complete first. `codes` are the set codes that exist. */
+export function readPokemonCodes(lines: OcrLine[], codes: ReadonlySet<string>): PokemonCode[] {
+  const found: PokemonCode[] = [];
+  const add = (code: PokemonCode) => {
+    if (!found.some((other) => other.set === code.set && other.number === code.number && other.total === code.total)) found.push(code);
+  };
+  const sets = lines.flatMap((line) => {
+    const read = readPokemonSet(line.text, codes);
+    return read ? [{ ...read, line }] : [];
+  });
+  /** The set printed on the same line as the number, or beside it when OCR splits them. */
+  const setNear = (line: OcrLine) => sets
+    .filter((item) => item.line === line || Math.abs(item.line.top - line.top) <= Math.max(item.line.height, line.height) * 1.6)
+    .sort((a, b) => Number(b.line === line) - Number(a.line === line) || Math.abs(a.line.top - line.top) - Math.abs(b.line.top - line.top))[0];
+  // The number is at the bottom: lowest lines first.
+  for (const line of [...lines].sort((a, b) => b.top - a.top)) {
+    const text = line.text.toUpperCase();
+    const near = setNear(line);
+    for (const [, left, right] of text.matchAll(/([A-Z0-9|]{1,6})\s*\/\s*([A-Z0-9|]{2,5})/g)) {
+      const total = pokemonNumber(right);
+      // The number can be glued to the set line: "IT025/198".
+      const number = pokemonNumber(left) ?? pokemonNumber(left.slice(-3));
+      if (!total || !number || total.value < 5) continue;
+      const prefix = number.prefix || total.prefix;
+      // "TG12/TG30" with one side misread is still a special number.
+      if (number.prefix && total.prefix && number.prefix !== total.prefix) continue;
+      add({ set: near?.set, language: near?.language, number: `${prefix}${number.value}`, total: total.value, prefix });
+    }
+    // Promos and energies: "SVP IT 050", without a total.
+    if (near && !/\//.test(text)) {
+      const alone = (near.line === line ? near.rest : text).match(/(?:^|[^A-Z0-9])([0-9OISB]{3})(?![0-9A-Z])/);
+      if (alone && /\d/.test(alone[1])) add({ set: near.set, language: near.language, number: String(Number(digits(alone[1]))), prefix: '' });
+    }
+    const promo = text.match(POKEMON_PROMO);
+    if (promo && /\d/.test(promo[2])) {
+      const prefix = promo[1].replace(/5/g, 'S');
+      add({ number: `${prefix}${Number(digits(promo[2]))}`, prefix });
+    }
+  }
+  return found.sort((a, b) => Number(Boolean(b.set)) - Number(Boolean(a.set)) || Number(b.total !== undefined) - Number(a.total !== undefined));
+}
+
+/** "Charizard-ex" → "Charizard": the last part is a logo that OCR reads badly or not at all. */
+export const pokemonBaseName = (name: string) => name.replace(/[\s-]+(ex|gx|v|vmax|vstar|v-astro|v-union|break|lv\.?\s?x|δ|☆)$/i, '').trim();
+
+// --- Lorcana: "14/204 • IT • 3" at the bottom left --------------------------------------------------
+
+const LORCANA_LANGUAGES: Record<string, string> = { EN: 'en', IT: 'it', '1T': 'it', LT: 'it', DE: 'de', FR: 'fr', JA: 'ja', JP: 'ja' };
+const LORCANA_CODE = /(?:^|[^A-Z0-9])([0-9OISBL|]{1,3})([A-E]?)\s*\/\s*([0-9OISBL|]{2,3}|P[0-9IOL]|C[0-9IOL]|D[0-9]{2}|PD[0-9]|CC[0-9]|DIS|RPH)(?![A-Z0-9])(?:[^A-Z0-9]{0,5}(EN|IT|1T|LT|DE|FR|JA|JP)(?![A-Z]))?(?:[^A-Z0-9]{0,5}(Q?[0-9OISBL|]{1,2})(?![A-Z0-9]))?/;
+
+/** `set` is missing when the last part was not readable. */
+export type LorcanaCode = { number: string; total: string; language?: string; set?: string };
+
+export function readLorcanaCode(text: string): LorcanaCode | null {
+  const match = text.toUpperCase().match(LORCANA_CODE);
+  if (!match || !/\d/.test(digits(match[1]))) return null;
+  const [, number, variant, total, language, set] = match;
+  // "7/10" alone is not a card: the short totals of the Quest decks need the language beside them.
+  if (/^.{2}$/.test(total) && !/^[PC]/.test(total) && !language) return null;
+  return {
+    number: `${Number(digits(number))}${variant}`,
+    total: /^[A-Z]{3}$|^[A-Z]{2}\d/.test(total) ? total : /^[PCD]/.test(total) ? `${total[0]}${digits(total.slice(1))}` : digits(total),
+    language: language ? LORCANA_LANGUAGES[language] : undefined,
+    // Without the language the last number could be anything.
+    set: language && set ? (set.startsWith('Q') ? `Q${digits(set.slice(1))}` : String(Number(digits(set)))) : undefined,
+  };
+}
+
+// --- Riftbound: "OGN • 066/298" at the bottom left, "066a" for alternate art and "299*" for signed --
+
+export type RiftCode = { set: string; number: string; mark: string; total: string };
+
+export function readRiftCode(text: string, sets: readonly string[]): RiftCode | null {
+  for (const [, read, number, mark, total] of text.toUpperCase().matchAll(/([A-Z0-9]{3})[^A-Z0-9]{0,4}([0-9OISBL|]{3})\s?([A-Z*★☆]?)\s*\/\s*([0-9OISBL|]{3})/g)) {
+    const set = sets.find((code) => code === read) ?? sets.find((code) => lookAlikeKey(code) === lookAlikeKey(read));
+    if (!set || !/\d/.test(digits(number))) continue;
+    return { set, number: digits(number), mark: /[*★☆]/.test(mark) ? '*' : mark.toLowerCase(), total: digits(total) };
+  }
+  return null;
+}

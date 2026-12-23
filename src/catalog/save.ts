@@ -38,7 +38,7 @@ export function catalogFields(game: GameId, provider: CardCatalogProvider, chose
     setName: chosen.setName ?? null,
     collectorNumber: chosen.collectorNumberLabel ?? chosen.collectorNumber ?? null,
     rarity: chosen.rarity ?? null,
-    colors: game === 'magic' || game === 'onepiece' ? chosen.colors ?? null : null,
+    colors: game === 'yugioh' ? null : chosen.colors ?? null,
     typeLine: chosen.typeLine ?? null,
   };
 }

@@ -5,6 +5,7 @@ import { SafeAreaView } from 'react-native-safe-area-context';
 import { Image, Pressable, ScrollView, StyleSheet, Text, useWindowDimensions, View } from 'react-native';
 import { BinderCard, GAMES, listCards, type Game } from '../src/db/cards';
 import { getCardmarketPrices, marketLabel, type MarketPrice } from '../src/catalog/cardmarket';
+import { recordPrices } from '../src/db/history';
 import { CardArt, GameEmblem, IconButton } from '../src/components/ui';
 import { chooseGames, READY_GAMES, useGameSettings } from '../src/games';
 import WelcomeScreen from '../src/screens/welcome';
@@ -20,7 +21,8 @@ export default function HomeScreen() {
   const games = useMemo(() => (hiddenGames ? GAMES.filter((game) => !hiddenGames.has(game.id)) : []), [hiddenGames]);
   const cards = useMemo(() => (hiddenGames ? allCards.filter((card) => !hiddenGames.has(card.game)) : []), [allCards, hiddenGames]);
   const { width } = useWindowDimensions();
-  const tileWidth = (Math.min(width, 520) - 40 - 12) / 2;
+  // Rounded down: half a pixel too much would leave one tile per row.
+  const tileWidth = Math.floor((Math.min(width, 520) - 40 - 12) / 2 - 0.5);
   const [marketPrices, setMarketPrices] = useState<Record<number, MarketPrice> | null>(null);
 
   /** Three random cards with a picture per binder, drawn again each time the home comes back into view. */
@@ -41,14 +43,19 @@ export default function HomeScreen() {
   }, [undecided, allCards.length]);
 
   // Cardmarket prices (no token needed); each card's price is cached, so this is cheap after the first time.
-  const priceKey = cards.map((card) => `${card.id}:${card.externalId}:${card.foil}`).join('|');
+  const priceKey = cards.map((card) => `${card.id}:${card.externalId}:${card.foil}:${card.quantity}`).join('|');
   useEffect(() => {
     let active = true;
-    if (!cards.length) return undefined;
-    void getCardmarketPrices(cards).then((found) => { if (active) setMarketPrices(found); }).catch(() => undefined);
+    if (!loaded) return undefined;
+    void getCardmarketPrices(cards).then(async (found) => {
+      if (!active) return;
+      setMarketPrices(found);
+      // One value a day, for the trend.
+      await recordPrices(db, cards, found, new Date(), games.filter((game) => !cards.some((card) => card.game === game.id)).map((game) => game.id));
+    }).catch((error) => console.warn('Prices not read or saved', error));
     return () => { active = false; };
     // eslint-disable-next-line react-hooks/exhaustive-deps -- priceKey captures the relevant card fields.
-  }, [priceKey]);
+  }, [priceKey, loaded]);
 
   const stats = useMemo(() => {
     const byGame = new Map<string, { copies: number; value: number; priced: boolean }>(
@@ -96,12 +103,13 @@ export default function HomeScreen() {
           </View>
           <Text style={type.caption}>{stats.unique} {stats.unique === 1 ? 'carta diversa' : 'carte diverse'} in {activeBinders} {activeBinders === 1 ? 'raccoglitore' : 'raccoglitori'} · tutto salvato sul telefono</Text>
           {stats.value !== null && (
-            <View style={styles.heroValue}>
+            <Pressable style={({ pressed }) => [styles.heroValue, pressed && styles.tilePressed]} onPress={() => router.push('/value')} accessibilityRole="button" accessibilityHint="Apre l’andamento del valore">
               <Text style={styles.heroValueLabel}>Valore stimato</Text>
               <Text style={styles.heroValueAmount}>{euro(stats.value)}</Text>
-              <Text style={styles.heroValueSource}>{stats.sources}</Text>
-            </View>
+              <Text style={styles.heroValueSource}>Andamento ›</Text>
+            </Pressable>
           )}
+          {stats.value !== null && <Text style={type.caption}>{stats.sources}</Text>}
         </View>
 
         <Text style={[type.heading, styles.sectionTitle]}>Raccoglitori</Text>
@@ -184,7 +192,7 @@ const styles = StyleSheet.create({
   heroValue: { flexDirection: 'row', alignItems: 'baseline', gap: 8, marginTop: 14, paddingTop: 14, borderTopWidth: 1, borderTopColor: colors.border },
   heroValueLabel: { color: colors.textSecondary, fontSize: 13, fontWeight: '700' },
   heroValueAmount: { flex: 1, color: colors.accent, fontSize: 22, fontWeight: '900' },
-  heroValueSource: { color: colors.muted, fontSize: 12 },
+  heroValueSource: { color: colors.accent, fontSize: 13, fontWeight: '700' },
   tileValue: { color: colors.textSecondary, fontSize: 13, fontWeight: '700', marginTop: 2 },
   heroUnit: { color: colors.textSecondary, fontSize: 18, fontWeight: '700' },
   sectionTitle: { marginBottom: 14 },

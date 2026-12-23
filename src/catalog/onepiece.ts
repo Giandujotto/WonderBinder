@@ -1,4 +1,5 @@
-import { cached, inBatches, normalizeText } from './cache';
+import { cachedKeep, inBatches, normalizeText } from './cache';
+import type { CardData } from './cardData';
 import { readDonName, readOnePieceName } from './onepieceVersions';
 import type { CardCatalogProvider, CatalogCard, CatalogPrinting } from './types';
 
@@ -19,13 +20,19 @@ type OptcgApiCard = {
   card_image?: string;
   /** DON!! cards only: name and set together, "DON!! Card (Luffy) - One Piece Promotion Cards (OP-PR)". */
   optcg_don_name?: string;
+  card_text?: string | null;
+  card_cost?: string | number | null;
+  card_power?: string | number | null;
+  life?: string | number | null;
+  counter_amount?: string | number | null;
+  attribute?: string | null;
   /** TCGplayer market price, in dollars. */
   market_price?: number | null;
   /** Day of the price, "2026-12-22". */
   date_scraped?: string;
 };
 
-const FIELDS = ['card_name', 'set_name', 'set_id', 'card_set_id', 'rarity', 'card_color', 'card_type', 'sub_types', 'card_image_id', 'card_image', 'optcg_don_name', 'market_price', 'date_scraped'] as const;
+const FIELDS = ['card_name', 'set_name', 'set_id', 'card_set_id', 'rarity', 'card_color', 'card_type', 'sub_types', 'card_image_id', 'card_image', 'optcg_don_name', 'market_price', 'date_scraped', 'card_text', 'card_cost', 'card_power', 'life', 'counter_amount', 'attribute'] as const;
 
 async function requestJson<T>(path: string): Promise<T> {
   const response = await fetch(`${API_ROOT}/${path}/`, { headers: { Accept: 'application/json' } });
@@ -33,9 +40,9 @@ async function requestJson<T>(path: string): Promise<T> {
   return response.json() as Promise<T>;
 }
 
-/** A list of cards, kept for a day with only the fields the app reads. */
+/** A list of cards with only the fields the app reads: read again each day, the old one serving offline. */
 function cardList(path: string) {
-  return cached(`optcg:v2:${path}`, async () => {
+  return cachedKeep(`optcg:v3:${path}`, async () => {
     const cards = await requestJson<OptcgApiCard[]>(path);
     return cards.map((card) => Object.fromEntries(FIELDS.map((key) => [key, card[key]])) as OptcgApiCard);
   });
@@ -46,13 +53,15 @@ function cardList(path: string) {
  * DON!! cards have no code: they are kept by artwork, under donKey.
  */
 type Catalog = Map<string, CatalogPrinting[]>;
+/** Text and numbers by card code, shared by its versions. */
+const rules = new Map<string, OptcgApiCard>();
 const DON_KEY = 'DON:';
 const donKey = (name: string | undefined) => `${DON_KEY}${normalizeText(name)}`;
 let catalogPromise: Promise<Catalog> | undefined;
 
 function loadCatalog(): Promise<Catalog> {
   catalogPromise ??= (async () => {
-    const sets = await cached('optcg:sets', () => requestJson<OptcgSet[]>('allSets'));
+    const sets = await cachedKeep('optcg:sets', () => requestJson<OptcgSet[]>('allSets'));
     const lists: OptcgApiCard[][] = sets.map(() => []);
     let failed = 0;
     await inBatches(sets.map((set, index) => ({ set, index })), 3, async ({ set, index }) => {
@@ -87,6 +96,7 @@ function buildCatalog(cards: OptcgApiCard[], promos: OptcgApiCard[]): Catalog {
   const add = (card: OptcgApiCard, promo: boolean) => {
     const printing = mapCard(card, promo);
     if (!printing.collectorNumber) return;
+    if (!rules.has(printing.collectorNumber)) rules.set(printing.collectorNumber, card);
     // The same image id is used for different printings (a set card and its promo): the set tells them apart.
     const base = printing.externalId;
     const inSet = `${base}@${promo ? 'promo' : printing.setCode ?? ''}`;
@@ -180,6 +190,40 @@ export async function onePiecePrintings(code: string): Promise<CatalogPrinting[]
 /** Every printing in the catalog, DON!! cards included. */
 export async function allOnePiecePrintings(): Promise<CatalogPrinting[]> {
   return [...(await loadCatalog()).values()].flat();
+}
+
+const present = (value: unknown): string | undefined => {
+  const text = String(value ?? '').trim();
+  return text && !/^(null|none|-)$/i.test(text) ? text : undefined;
+};
+
+/** Text and numbers of a card code. The source has no list of banned cards. */
+export async function onePieceData(code: string): Promise<CardData | null> {
+  const printing = (await onePiecePrintings(code))[0];
+  const card = rules.get(code);
+  if (!printing || !card) return null;
+  const stats: [string, string][] = [];
+  const add = (label: string, value: unknown) => { const text = present(value); if (text) stats.push([label, text]); };
+  add('Costo', card.card_cost);
+  add('Vita', card.life);
+  add('Potenza', card.card_power);
+  add('Counter', card.counter_amount);
+  add('Attributo', card.attribute);
+  const cost = Number(present(card.card_cost));
+  const text = present(card.card_text)?.replace(/<br\s*\/?>/gi, '\n');
+  return {
+    identity: `onepiece:${code.toUpperCase()}`,
+    nameEn: printing.nameEn ?? printing.name,
+    text,
+    textLanguage: 'en',
+    kind: card.card_type ?? '',
+    cost: Number.isFinite(cost) ? cost : undefined,
+    stats,
+    attribute: present(card.attribute),
+    colors: printing.colors,
+    ...(/any number of (this card|cards)/i.test(text ?? '') ? { maxCopies: null } : {}),
+    image: printing.imageUrl,
+  };
 }
 
 /** "don", "don!!", "don luffy", but not "donquixote". */
