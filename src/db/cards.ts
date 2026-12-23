@@ -2,6 +2,7 @@ import type { SQLiteDatabase } from 'expo-sqlite';
 import { File } from 'expo-file-system';
 import { Platform } from 'react-native';
 import { initializeYugiohIndexTables } from '../catalog/yugiohIndex';
+import { initializeAlertTables } from './alerts';
 import { forgetHistory, initializeHistoryTables } from './history';
 import { forgetCardInGroups, initializeGroupTables, moveGroupMemberships } from './groups';
 
@@ -185,6 +186,7 @@ export async function initializeDatabase(db: SQLiteDatabase) {
   // What a card does in play (text, legality…), kept for offline use: see catalog/gameData.ts.
   await db.execAsync('CREATE TABLE IF NOT EXISTS card_data (id TEXT PRIMARY KEY, data TEXT NOT NULL, updated_at INTEGER NOT NULL)');
   await initializeHistoryTables(db);
+  await initializeAlertTables(db);
   await initializeGroupTables(db);
   await pruneWantedCards(db);
   await initializeYugiohIndexTables(db);

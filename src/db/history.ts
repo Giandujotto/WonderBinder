@@ -34,6 +34,7 @@ export function dayOf(date: Date): string {
 
 export async function forgetHistory(db: SQLiteDatabase, cardId: number): Promise<void> {
   await db.runAsync('DELETE FROM price_history WHERE card_id = ?', cardId);
+  await db.runAsync('DELETE FROM price_alerts WHERE card_id = ?', cardId);
 }
 
 /** The latest price known of every card. */

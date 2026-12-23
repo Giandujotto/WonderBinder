@@ -2,10 +2,12 @@ import { useCallback, useEffect, useState } from 'react';
 import { useSQLiteContext } from 'expo-sqlite';
 import { ActivityIndicator, Pressable, ScrollView, StyleSheet, Switch, Text, TextInput, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
+import { ALERT_LEVELS, getAlertPercent, setAlertPercent } from '../alertSetting';
 import { deleteCardTraderToken, getCardTraderToken, saveCardTraderToken, verifyCardTraderToken } from '../catalog/cardtrader';
 import { getYugiohIndexStatus, refreshYugiohIndex } from '../catalog/yugiohIndex';
 import { BackupPanel } from '../components/BackupPanel';
-import { ScreenHeader, SectionLabel } from '../components/ui';
+import { Chip, ScreenHeader, SectionLabel } from '../components/ui';
+import { ALERT_DAYS, ALERT_MIN_EUROS } from '../db/alerts';
 import type { GameId } from '../db/cards';
 import { COMING_SOON, READY_GAMES, setGameVisible, useHiddenGames } from '../games';
 import { colors, radius, type } from '../theme';
@@ -29,12 +31,15 @@ export default function SettingsScreen() {
   const [index, setIndex] = useState<{ cards: number; generatedAt: string | null } | null>(null);
   const [indexBusy, setIndexBusy] = useState(false);
   const [indexStatus, setIndexStatus] = useState('');
+  const [alertPercent, setPercent] = useState<number | null>(null);
+  const alertLevel = ALERT_LEVELS.find((level) => level.percent === alertPercent);
 
   const loadIndexStatus = useCallback(() => getYugiohIndexStatus(db).then(setIndex).catch(() => setIndex(null)), [db]);
 
   useEffect(() => {
     void getCardTraderToken().then((stored) => setConfigured(Boolean(stored))).catch(() => setStatus('Impossibile leggere il token salvato.'));
     void loadIndexStatus();
+    void getAlertPercent().then(setPercent);
   }, [loadIndexStatus]);
 
   const saveToken = async () => {
@@ -135,6 +140,17 @@ export default function SettingsScreen() {
         </View>
         </>}
 
+        <SectionLabel style={styles.sectionGap}>PREZZI · AVVISI</SectionLabel>
+        <View style={styles.panel}>
+          <Text style={type.body}>Avvisami nella home quando il prezzo di una carta sale di almeno:</Text>
+          <View style={styles.levels}>
+            {ALERT_LEVELS.map((level) => (
+              <Chip key={level.percent} label={level.label} active={level.percent === alertPercent} onPress={() => { setPercent(level.percent); void setAlertPercent(level.percent).catch(() => undefined); }} />
+            ))}
+          </View>
+          <Text style={type.caption}>{alertLevel ? `Vale anche per i cali: ${alertLevel.fall} del prezzo. ` : ''}Conta gli ultimi {ALERT_DAYS} giorni e solo differenze di almeno € {ALERT_MIN_EUROS}, confermate in un secondo giorno.</Text>
+        </View>
+
         <SectionLabel style={styles.sectionGap}>PREZZI · CARDTRADER</SectionLabel>
         <View style={styles.panel}>
           <View style={styles.statusRow}>
@@ -189,6 +205,7 @@ const styles = StyleSheet.create({
   soon: { color: colors.muted },
   soonLabel: { fontWeight: '800' },
   gamesNote: { marginTop: 10 },
+  levels: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
   statusRow: { flexDirection: 'row', alignItems: 'center', gap: 8 },
   dot: { width: 9, height: 9, borderRadius: 5 },
   statusLabel: { color: colors.text, fontSize: 15, fontWeight: '800' },

@@ -2,10 +2,12 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 import { router, useFocusEffect } from 'expo-router';
 import { useSQLiteContext } from 'expo-sqlite';
 import { SafeAreaView } from 'react-native-safe-area-context';
-import { Image, Pressable, ScrollView, StyleSheet, Text, useWindowDimensions, View } from 'react-native';
+import { AppState, Image, Pressable, ScrollView, StyleSheet, Text, useWindowDimensions, View } from 'react-native';
 import { BinderCard, GAMES, listCards, type Game } from '../src/db/cards';
 import { getCardmarketPrices, marketLabel, type MarketPrice } from '../src/catalog/cardmarket';
-import { recordPrices } from '../src/db/history';
+import { getAlertPercent } from '../src/alertSetting';
+import { listPriceAlerts, updatePriceAlerts, type PriceAlert } from '../src/db/alerts';
+import { dayOf, recordPrices } from '../src/db/history';
 import { CardArt, GameEmblem, IconButton } from '../src/components/ui';
 import { chooseGames, READY_GAMES, useGameSettings } from '../src/games';
 import WelcomeScreen from '../src/screens/welcome';
@@ -25,10 +27,22 @@ export default function HomeScreen() {
   const tileWidth = Math.floor((Math.min(width, 520) - 40 - 12) / 2 - 0.5);
   const [marketPrices, setMarketPrices] = useState<Record<number, MarketPrice> | null>(null);
 
+  const [alerts, setAlerts] = useState<PriceAlert[]>([]);
+  const [alertPercent, setAlertPercent] = useState<number | null>(null);
+  /** The prices are read again when the day changes, also if the app was left open. */
+  const [today, setToday] = useState(() => dayOf(new Date()));
+  useEffect(() => {
+    const subscription = AppState.addEventListener('change', (state) => { if (state === 'active') setToday(dayOf(new Date())); });
+    return () => subscription.remove();
+  }, []);
+
   /** Three random cards with a picture per binder, drawn again each time the home comes back into view. */
   const [showcase, setShowcase] = useState<Map<string, BinderCard[]>>(() => new Map());
 
   useFocusEffect(useCallback(() => {
+    setToday(dayOf(new Date()));
+    void getAlertPercent().then(setAlertPercent);
+    void listPriceAlerts(db).then(setAlerts);
     void listCards(db).then((found) => {
       setCards(found);
       setLoaded(true);
@@ -46,16 +60,18 @@ export default function HomeScreen() {
   const priceKey = cards.map((card) => `${card.id}:${card.externalId}:${card.foil}:${card.quantity}`).join('|');
   useEffect(() => {
     let active = true;
-    if (!loaded) return undefined;
+    if (!loaded || alertPercent === null) return undefined;
     void getCardmarketPrices(cards).then(async (found) => {
       if (!active) return;
       setMarketPrices(found);
       // One value a day, for the trend.
       await recordPrices(db, cards, found, new Date(), games.filter((game) => !cards.some((card) => card.game === game.id)).map((game) => game.id));
+      await updatePriceAlerts(db, cards, found, alertPercent);
+      setAlerts(await listPriceAlerts(db));
     }).catch((error) => console.warn('Prices not read or saved', error));
     return () => { active = false; };
     // eslint-disable-next-line react-hooks/exhaustive-deps -- priceKey captures the relevant card fields.
-  }, [priceKey, loaded]);
+  }, [priceKey, loaded, alertPercent, today]);
 
   const stats = useMemo(() => {
     const byGame = new Map<string, { copies: number; value: number; priced: boolean }>(
@@ -79,6 +95,10 @@ export default function HomeScreen() {
     }
     return { byGame, total: cards.reduce((sum, card) => sum + card.quantity, 0), unique: cards.length, value: priced ? value : null, sources: [...sources].join(' + ') };
   }, [cards, marketPrices]);
+
+  const shownIds = useMemo(() => new Set(cards.map((card) => card.id)), [cards]);
+  const shownAlerts = alerts.filter((alert) => shownIds.has(alert.cardId));
+  const rising = shownAlerts.filter((alert) => alert.to > alert.from).length;
 
   const activeBinders = GAMES.filter((g) => (stats.byGame.get(g.id)?.copies ?? 0) > 0).length;
 
@@ -112,6 +132,14 @@ export default function HomeScreen() {
           {stats.value !== null && <Text style={type.caption}>{stats.sources}</Text>}
         </View>
 
+        {shownAlerts.length > 0 && (
+          <Pressable style={({ pressed }) => [styles.alert, pressed && styles.tilePressed]} onPress={() => router.push('/alerts')} accessibilityRole="button" accessibilityHint="Apre l’elenco delle carte">
+            <Text style={styles.alertIcon}>{rising ? '📈' : '📉'}</Text>
+            <Text style={styles.alertText}>{alertText(rising, shownAlerts.length - rising)}</Text>
+            <Text style={styles.heroValueSource}>Vedi ›</Text>
+          </Pressable>
+        )}
+
         <Text style={[type.heading, styles.sectionTitle]}>Raccoglitori</Text>
         <View style={styles.grid}>
           {games.map((game) => {
@@ -126,6 +154,14 @@ export default function HomeScreen() {
 
 function euro(value: number) {
   return `€ ${value.toLocaleString('it-IT', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+}
+
+/** "3 carte in forte rialzo", "2 carte in forte rialzo, 1 in forte calo". */
+function alertText(up: number, down: number) {
+  const count = (value: number) => `${value} ${value === 1 ? 'carta' : 'carte'}`;
+  if (!down) return `${count(up)} in forte rialzo`;
+  if (!up) return `${count(down)} in forte calo`;
+  return `${count(up)} in forte rialzo, ${down} in forte calo`;
 }
 
 /** Up to three different cards with a picture for each game, in random order. */
@@ -195,6 +231,9 @@ const styles = StyleSheet.create({
   heroValueSource: { color: colors.accent, fontSize: 13, fontWeight: '700' },
   tileValue: { color: colors.textSecondary, fontSize: 13, fontWeight: '700', marginTop: 2 },
   heroUnit: { color: colors.textSecondary, fontSize: 18, fontWeight: '700' },
+  alert: { flexDirection: 'row', alignItems: 'center', gap: 12, marginTop: -14, marginBottom: 30, padding: 16, borderRadius: radius.lg, borderWidth: 1, borderColor: colors.accent, backgroundColor: colors.surfaceRaised },
+  alertIcon: { fontSize: 22 },
+  alertText: { flex: 1, color: colors.text, fontSize: 15, fontWeight: '800' },
   sectionTitle: { marginBottom: 14 },
   grid: { flexDirection: 'row', flexWrap: 'wrap', gap: 12 },
   tile: { borderRadius: radius.lg, borderWidth: 1, overflow: 'hidden', paddingBottom: 14 },

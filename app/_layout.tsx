@@ -32,6 +32,7 @@ export default function RootLayout() {
         <Stack.Screen name="deck" />
         <Stack.Screen name="sets" />
         <Stack.Screen name="value" />
+        <Stack.Screen name="alerts" />
       </Stack>
     </SQLiteProvider>
   );

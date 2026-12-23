@@ -7,7 +7,7 @@ const APP = 'WonderBinder';
 
 type Row = Record<string, string | number | null>;
 /** Settings kept with the collection. The CardTrader token is a secret and never goes in the file. */
-export type BackupSettings = { hiddenGames?: GameId[]; binderSort?: string; priceSource?: string; magicExtras?: string };
+export type BackupSettings = { hiddenGames?: GameId[]; binderSort?: string; priceSource?: string; magicExtras?: string; priceAlert?: string };
 export type Backup = {
   createdAt: string;
   cards: Row[];
@@ -123,6 +123,7 @@ export function readBackup(content: string): Backup {
       binderSort: setting('binderSort'),
       priceSource: setting('priceSource'),
       magicExtras: setting('magicExtras'),
+      priceAlert: setting('priceAlert'),
     },
   };
 }
@@ -140,6 +141,8 @@ export function backupSummary(backup: Pick<Backup, 'cards' | 'groups'>) {
 export async function restoreBackup(db: SQLiteDatabase, backup: Backup, imageOf: (uri: string | null) => string | null): Promise<void> {
   const rows: Record<TableKey, Row[]> = { ...backup, cards: backup.cards.map((card) => ({ ...card, image_uri: imageOf(card.image_uri as string | null) })) };
   await db.withTransactionAsync(async () => {
+    // Alerts are found again from the prices: the old ones belong to other cards.
+    await db.runAsync('DELETE FROM price_alerts');
     for (const key of KEYS) {
       const { table, columns } = TABLES[key];
       const names = columns.map((column) => column.name);

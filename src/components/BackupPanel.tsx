@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { useSQLiteContext, type SQLiteDatabase } from 'expo-sqlite';
 import Storage from 'expo-sqlite/kv-store';
 import { ActivityIndicator, Alert, Platform, Pressable, StyleSheet, Text, View } from 'react-native';
+import { ALERT_KEY } from '../alertSetting';
 import { backupSummary, createBackup, readBackup, restoreBackup, type Backup, type BackupSettings } from '../backup/data';
 import { cardsCsv } from '../backup/csv';
 import { fileDay, pickTextFile, saveFile, shareFile, type ExportFile } from '../backup/files';
@@ -15,7 +16,7 @@ import { colors, radius, type } from '../theme';
 
 const LAST_BACKUP_KEY = 'settings:lastBackup';
 /** Preferences saved with the backup, by the name they have in the file. */
-const PREFERENCES = { binderSort: 'settings:binderSort', priceSource: 'settings:priceSource', magicExtras: 'search:magic:extras' } as const;
+const PREFERENCES = { binderSort: 'settings:binderSort', priceSource: 'settings:priceSource', magicExtras: 'search:magic:extras', priceAlert: ALERT_KEY } as const;
 
 const count = (value: number, one: string, many: string) => `${value.toLocaleString('it-IT')} ${value === 1 ? one : many}`;
 const day = (iso: string) => (Number.isNaN(Date.parse(iso)) ? null : new Date(iso).toLocaleDateString('it-IT', { day: 'numeric', month: 'long', year: 'numeric' }));
