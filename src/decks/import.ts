@@ -99,7 +99,7 @@ export async function importDeckList(db: SQLiteDatabase, game: GameId, groupId: 
       const card = catalog.get(line);
       if (!card) { notFound.push(line.text); continue; }
       const id = await addWantedCard(db, {
-        ...catalogFields(game, provider, card), quantity: 0, condition: 'Near Mint', foil: false, purchasePrice: null, marketValue: null, imageUri: card.imageUrl ?? null,
+        ...catalogFields(game, provider, card), quantity: 0, condition: 'Near Mint', foil: false, purchasePrice: null, imageUri: card.imageUrl ?? null,
       });
       rows = [{ id, quantity: 0 } as BinderCard];
     }

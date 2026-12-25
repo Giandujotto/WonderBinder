@@ -5,7 +5,7 @@ import { artOf, closestOffer, farAboveMarket, findExpansion, looksAlternate, num
 const card = (overrides: Partial<BinderCard> = {}): BinderCard => ({
   id: 1, game: 'magic', name: 'Fulmine', nameEn: 'Lightning Bolt', nameIt: 'Fulmine', externalId: null, source: 'scryfall',
   language: 'it', setName: 'Masters 25', collectorNumber: '141', rarity: 'common', colors: ['R'], typeLine: 'Instant',
-  quantity: 1, condition: 'Near Mint', foil: false, purchasePrice: null, marketValue: null, imageUri: null, createdAt: '',
+  quantity: 1, condition: 'Near Mint', foil: false, purchasePrice: null, imageUri: null, createdAt: '',
   ...overrides,
 });
 

@@ -28,7 +28,7 @@ function memoryDatabase() {
 }
 const card = (name: string, quantity: number, extra: Partial<NewCard> = {}): NewCard => ({
   game: 'magic', name, nameEn: name, nameIt: null, externalId: `id-${name}`, source: 'scryfall', setName: 'Set A', collectorNumber: '1', rarity: null, colors: null, typeLine: null,
-  language: 'en', quantity, condition: 'Near Mint', foil: false, purchasePrice: null, marketValue: null, imageUri: null, ...extra,
+  language: 'en', quantity, condition: 'Near Mint', foil: false, purchasePrice: null, imageUri: null, ...extra,
 });
 const open = async () => { const db = memoryDatabase(); await initializeDatabase(db); return db; };
 const catalogCard = (name: string): CatalogCard => ({ game: 'onepiece', externalId: name, name, nameEn: name, collectorNumber: name });

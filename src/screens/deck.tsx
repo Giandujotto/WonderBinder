@@ -5,7 +5,7 @@ import { ActivityIndicator, KeyboardAvoidingView, Platform, Pressable, ScrollVie
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useCatalogProviders } from '../catalog';
 import type { CardData } from '../catalog/cardData';
-import { getCardmarketPrices, marketLabel, type MarketPrice } from '../catalog/cardmarket';
+import { getCardmarketPrices, type MarketPrice } from '../catalog/cardmarket';
 import { loadGameData } from '../catalog/gameData';
 import { BarChart, ShareBars } from '../components/Charts';
 import { CardArt, Chip, ScreenHeader, SectionLabel } from '../components/ui';
@@ -14,7 +14,7 @@ import { setGroupFormat } from '../db/groups';
 import { loadDeck, toDeckCards, type LoadedDeck } from '../decks/deckData';
 import { importDeckList } from '../decks/import';
 import { deckListText, parseDeckList, ydkText } from '../decks/list';
-import { chanceOfOne, checkDeck, deckStats, drawPile, FORMATS, HAND_SIZE, isExtraDeck, shuffled, type DeckCard } from '../decks/rules';
+import { chanceOfOne, checkDeck, deckStats, drawPile, FORMATS, GENESYS_CAP, HAND_SIZE, isExtraDeck, shuffled, type DeckCard } from '../decks/rules';
 import { notify } from '../dialogs';
 import { colors, radius, type } from '../theme';
 
@@ -122,6 +122,7 @@ export default function DeckScreen() {
                       `${game.id === 'yugioh' ? 'Main' : 'Mazzo'} ${report.counts.main}`,
                       report.counts.extra ? `Extra ${report.counts.extra}` : null,
                       report.counts.side ? `Side ${report.counts.side}` : null,
+                      report.points !== undefined ? `Punti ${report.points}/${GENESYS_CAP}` : null,
                     ].filter(Boolean).join('  ·  ')}
                   </Text>
                   {report.problems.length === 0
@@ -136,7 +137,7 @@ export default function DeckScreen() {
 
           <Block title="VALORE E CARTE CHE MANCANO">
             <View style={styles.numbers}>
-              <View><Text style={styles.number}>{prices ? euro(value) : '…'}</Text><Text style={type.caption}>valore · {marketLabel(game.id)}</Text></View>
+              <View><Text style={styles.number}>{prices ? euro(value) : '…'}</Text><Text style={type.caption}>valore · Cardmarket</Text></View>
               <View><Text style={[styles.number, missingCopies > 0 && { color: colors.danger }]}>{missingCopies}</Text><Text style={type.caption}>{missingCopies === 1 ? 'copia da trovare' : 'copie da trovare'}</Text></View>
               {missingCopies > 0 && <View><Text style={styles.number}>{prices ? euro(cost) : '…'}</Text><Text style={type.caption}>per completarlo</Text></View>}
             </View>
@@ -175,6 +176,7 @@ export default function DeckScreen() {
                   <BarChart bars={stats.curve} color={game.color} />
                 </>
               )}
+              {stats.counter && <Text style={type.body}>Counter totale: <Text style={[styles.strong, { color: game.color }]}>+{stats.counter.total.toLocaleString('it-IT')}</Text> su {stats.counter.cards} {stats.counter.cards === 1 ? 'carta' : 'carte'}</Text>}
               {stats.kinds.length > 0 && <><Text style={styles.subtitle}>Tipi</Text><ShareBars bars={stats.kinds} color={game.color} /></>}
               {stats.colors.length > 0 && <><Text style={styles.subtitle}>{game.id === 'yugioh' ? 'Attributi' : game.id === 'lorcana' ? 'Inchiostri' : game.id === 'riftbound' ? 'Domini' : 'Colori'}</Text><ShareBars bars={stats.colors} color={game.color} /></>}
             </Block>

@@ -81,7 +81,6 @@ export type BinderCard = {
   /** Foil (or holo/reverse) copy. Yu-Gi-Oh! ignores it: the rarity already says it. */
   foil: boolean;
   purchasePrice: number | null;
-  marketValue: number | null;
   imageUri: string | null;
   createdAt: string;
 };
@@ -106,7 +105,6 @@ type CardRow = {
   condition: string;
   foil: number | null;
   purchase_price: number | null;
-  market_value: number | null;
   image_uri: string | null;
   created_at: string;
 };
@@ -140,7 +138,6 @@ function mapCard(row: CardRow): BinderCard {
     condition: row.condition,
     foil: Boolean(row.foil),
     purchasePrice: row.purchase_price,
-    marketValue: row.market_value,
     imageUri: row.image_uri,
     createdAt: row.created_at,
   };
@@ -161,7 +158,6 @@ export async function initializeDatabase(db: SQLiteDatabase) {
       quantity INTEGER NOT NULL DEFAULT 1,
       condition TEXT NOT NULL DEFAULT 'Near Mint',
       purchase_price REAL,
-      market_value REAL,
       image_uri TEXT,
       created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
     );
@@ -190,6 +186,24 @@ export async function initializeDatabase(db: SQLiteDatabase) {
   await initializeGroupTables(db);
   await pruneWantedCards(db);
   await initializeYugiohIndexTables(db);
+  await tidyOnePiece(db);
+}
+
+/** One Piece copies are no longer foil or not, and their prices are now European: the old US ones would look like jumps. */
+async function tidyOnePiece(db: SQLiteDatabase): Promise<void> {
+  const foil = await db.getAllAsync<CardRow>("SELECT * FROM cards WHERE game = 'onepiece' AND foil = 1");
+  for (const row of foil) await updateCard(db, { ...mapCard(row), foil: false });
+  const version = (await db.getFirstAsync<{ user_version: number }>('PRAGMA user_version'))?.user_version ?? 0;
+  if (version < 2) {
+    // Card data saved before the One Piece formats and Genesys: read again, the old copy serving offline.
+    await db.execAsync("UPDATE card_data SET updated_at = 0 WHERE id LIKE 'onepiece:%' OR id LIKE 'yugioh:%'");
+  }
+  if (version < 1) await db.execAsync(`
+    DELETE FROM price_history WHERE card_id IN (SELECT id FROM cards WHERE game = 'onepiece');
+    DELETE FROM price_alerts WHERE card_id IN (SELECT id FROM cards WHERE game = 'onepiece');
+    DELETE FROM value_history WHERE game = 'onepiece';
+  `);
+  if (version < 2) await db.execAsync('PRAGMA user_version = 2');
 }
 
 /**
@@ -227,7 +241,6 @@ function cardParams(card: NewCard) {
     card.condition,
     card.foil ? 1 : 0,
     card.purchasePrice,
-    card.marketValue,
     card.imageUri,
   ] as const;
 }
@@ -314,8 +327,8 @@ export async function addCard(db: SQLiteDatabase, card: NewCard): Promise<number
   const result = await db.runAsync(
     `INSERT INTO cards (
       game, name, name_en, name_it, external_id, source, language, set_name, collector_number, rarity,
-      color_identity, type_line, quantity, condition, foil, purchase_price, market_value, image_uri
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      color_identity, type_line, quantity, condition, foil, purchase_price, image_uri
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     ...cardParams(card),
   );
   return result.lastInsertRowId;
@@ -342,7 +355,7 @@ export async function updateCard(db: SQLiteDatabase, card: BinderCard): Promise<
     `UPDATE cards SET
       game = ?, name = ?, name_en = ?, name_it = ?, external_id = ?, source = ?, language = ?, set_name = ?,
       collector_number = ?, rarity = ?, color_identity = ?, type_line = ?, quantity = ?, condition = ?,
-      foil = ?, purchase_price = ?, market_value = ?, image_uri = ?
+      foil = ?, purchase_price = ?, image_uri = ?
     WHERE id = ?`,
     ...cardParams(card),
     card.id,

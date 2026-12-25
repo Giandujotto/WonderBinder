@@ -29,7 +29,7 @@ const TABLES = {
     { name: 'id', kind: 'id', required: true }, { name: 'game', kind: 'game', required: true }, { name: 'name', kind: 'text', required: true },
     text('name_en'), text('name_it'), text('external_id'), text('source'), text('language'), text('set_name'), text('collector_number'), text('rarity'), text('color_identity'), text('type_line'),
     { name: 'quantity', kind: 'count', required: true }, { name: 'condition', kind: 'text', fallback: 'Near Mint' }, { name: 'foil', kind: 'count', fallback: 0 },
-    { name: 'purchase_price', kind: 'number' }, { name: 'market_value', kind: 'number' }, text('image_uri'), { name: 'created_at', kind: 'text', required: true },
+    { name: 'purchase_price', kind: 'number' }, text('image_uri'), { name: 'created_at', kind: 'text', required: true },
   ] },
   groups: { table: 'card_groups', columns: [
     { name: 'id', kind: 'id', required: true }, { name: 'game', kind: 'game', required: true }, { name: 'name', kind: 'text', required: true },

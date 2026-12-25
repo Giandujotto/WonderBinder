@@ -10,12 +10,15 @@ export const FORMATS: Record<GameId, readonly DeckFormat[]> = {
     { id: 'commander', label: 'Commander' }, { id: 'standard', label: 'Standard' }, { id: 'pioneer', label: 'Pioneer' }, { id: 'modern', label: 'Modern' },
     { id: 'legacy', label: 'Legacy' }, { id: 'vintage', label: 'Vintage' }, { id: 'pauper', label: 'Pauper' },
   ],
-  yugioh: [{ id: 'tcg', label: 'TCG' }, { id: 'ocg', label: 'OCG' }, { id: 'goat', label: 'GOAT' }],
-  onepiece: [{ id: 'standard', label: 'Standard' }],
+  yugioh: [{ id: 'tcg', label: 'TCG' }, { id: 'ocg', label: 'OCG' }, { id: 'goat', label: 'GOAT' }, { id: 'genesys', label: 'Genesys' }],
+  onepiece: [{ id: 'standard', label: 'Standard' }, { id: 'extra', label: 'Extra' }],
   pokemon: [{ id: 'standard', label: 'Standard' }, { id: 'expanded', label: 'Expanded' }],
   lorcana: [{ id: 'core', label: 'Core' }, { id: 'infinity', label: 'Infinity' }],
   riftbound: [{ id: 'constructed', label: 'Constructed' }],
 };
+
+/** Points a Genesys deck can spend; single events may choose another cap. */
+export const GENESYS_CAP = 100;
 
 export const formatLabel = (game: GameId, id: string | null) => FORMATS[game].find((format) => format.id === id)?.label;
 
@@ -48,6 +51,8 @@ export type DeckReport = {
   problems: DeckProblem[];
   notes: string[];
   counts: { main: number; side: number; extra: number; commander: number };
+  /** Genesys points spent; undefined in the other formats. */
+  points?: number;
 };
 
 const copiesOf = (cards: DeckCard[]) => cards.reduce((sum, card) => sum + card.copies, 0);
@@ -84,6 +89,7 @@ const isBasicPokemon = (data: CardData) => /^Pokemon Basic\b/.test(data.kind);
 export function checkDeck(game: GameId, format: string, all: DeckCard[]): DeckReport {
   const problems: DeckProblem[] = [];
   const notes: string[] = [];
+  let points: number | undefined;
   const problem = (text: string, cards: DeckCard[] = []) => problems.push({ text, ids: idsOf(cards) });
   const label = formatLabel(game, format) ?? format;
 
@@ -156,6 +162,17 @@ export function checkDeck(game: GameId, format: string, all: DeckCard[]): DeckRe
     size(counts.side, 0, 15, 'Side Deck');
     const misplaced = played.filter((card) => card.role === 'extra' && card.data && !isExtraDeck(card.data));
     if (misplaced.length) problem(`${misplaced.map((card) => card.name).join(', ')}: non va nell’Extra Deck`, misplaced);
+    if (format === 'genesys') {
+      const costly = played.filter((card) => card.data?.points);
+      const spent = (cards: DeckCard[]) => cards.reduce((sum, card) => sum + (card.data?.points ?? 0) * card.copies, 0);
+      points = spent(costly);
+      if (points > GENESYS_CAP) problem(`Punti Genesys: ${points}, ${points - GENESYS_CAP} di troppo (massimo ${GENESYS_CAP})`, costly);
+      const dearest = byIdentity(costly).sort((a, b) => spent(b) - spent(a));
+      if (dearest.length) notes.push(`Punti: ${dearest.slice(0, 8).map((cards) => `${cards[0].name} ${spent(cards)}`).join(', ')}${dearest.length > 8 ? '…' : ''}.`);
+      const unpriced = byIdentity(played.filter((card) => card.data && !card.data.legal?.genesys));
+      if (unpriced.length) notes.push(`Punti non disponibili per ${unpriced.slice(0, 3).map(([card]) => card.name).join(', ')}${unpriced.length > 3 ? '…' : ''}: il totale può essere più alto.`);
+      notes.push(`Il limite normale è ${GENESYS_CAP} punti, ma ogni torneo può sceglierne un altro.`);
+    }
   } else if (game === 'onepiece') {
     const leaders = main.filter((card) => card.data?.kind === 'Leader');
     counts.main -= copiesOf(leaders);
@@ -166,7 +183,14 @@ export function checkDeck(game: GameId, format: string, all: DeckCard[]): DeckRe
       const wrong = main.filter((card) => card.data?.colors?.length && !card.data.colors.some((color) => allowed.includes(color)));
       if (wrong.length) problem(`${plural(byIdentity(wrong).length, 'carta di un colore', 'carte di un colore')} che il Leader non ha: ${byIdentity(wrong).slice(0, 4).map(([card]) => card.name).join(', ')}`, wrong);
     }
-    notes.push('La lista delle carte bandite di One Piece non è disponibile: controllala sul sito ufficiale.');
+    const byCode = new Map(byIdentity(played).map((cards) => [cards[0].identity.replace(/^onepiece:/, ''), cards]));
+    for (const [code, cards] of byCode) {
+      // Each pair is said by both its cards: once is enough.
+      for (const other of cards[0].data?.notWith ?? []) {
+        const partner = byCode.get(other);
+        if (partner && code < other) problem(`${cards[0].name} (${code}) e ${partner[0].name} (${other}): non possono stare nello stesso mazzo`, [...cards, ...partner]);
+      }
+    }
   } else if (game === 'pokemon') {
     size(counts.main, 60, 60, 'Mazzo');
     if (main.length && main.every((card) => card.data) && !main.some((card) => card.data && isBasicPokemon(card.data))) problem('Serve almeno un Pokémon Base');
@@ -194,7 +218,7 @@ export function checkDeck(game: GameId, format: string, all: DeckCard[]): DeckRe
     if (legends.length === 1 && legends[0].data?.colors) outOfColour([...main, ...side].filter((card) => !fields.includes(card)), legends[0].data.colors, 'della Leggenda');
     notes.push('La lista delle carte bandite di Riftbound non è disponibile: controllala sul sito ufficiale.');
   }
-  return { problems, notes, counts };
+  return { problems, notes, counts, ...(points !== undefined ? { points } : {}) };
 }
 
 /** The mark shown on a card of a deck with a format, or null when it is simply legal. */
@@ -205,14 +229,14 @@ export function legalityMark(data: CardData | undefined, format: string | null):
     case 'restricted':
     case 'limited': return { label: 'LIM. 1', severe: false };
     case 'semi': return { label: 'LIM. 2', severe: false };
-    default: return null;
+    default: return format === 'genesys' && data?.points ? { label: `${data.points} PT`, severe: false } : null;
   }
 }
 
 // --- Statistics -------------------------------------------------------------------------------------
 
 export type Bar = { label: string; count: number };
-export type DeckStats = { curveLabel: string; curve: Bar[]; average: number | null; colors: Bar[]; kinds: Bar[] };
+export type DeckStats = { curveLabel: string; curve: Bar[]; average: number | null; colors: Bar[]; kinds: Bar[]; counter: { total: number; cards: number } | null };
 
 const CURVE_LABELS: Record<GameId, string> = { magic: 'Curva di mana', yugioh: 'Livelli e ranghi', onepiece: 'Costi', pokemon: 'Costi', lorcana: 'Curva dell’inchiostro', riftbound: 'Costi in energia' };
 const COLOR_LABELS: Record<string, string> = {
@@ -259,6 +283,7 @@ export function deckStats(game: GameId, all: DeckCard[]): DeckStats {
       return { label: last ? `${value}+` : String(value), count: costs.filter((item) => (last ? item.value >= value : item.value === value)).reduce((sum, item) => sum + item.copies, 0) };
     })
     : [];
+  const counters = cards.map((card) => ({ copies: card.copies, value: Number(card.data?.stats?.find(([label]) => label === 'Counter')?.[1] ?? 0) || 0 })).filter((item) => item.value > 0);
   const total = costs.reduce((sum, item) => sum + item.copies, 0);
   return {
     curveLabel: CURVE_LABELS[game],
@@ -268,6 +293,7 @@ export function deckStats(game: GameId, all: DeckCard[]): DeckStats {
       ? tally(cards.filter((card) => card.data?.attribute && !/^(spell|trap)$/.test(card.data.kind)).map((card) => [card.data?.attribute as string, card.copies]))
       : tally(cards.flatMap((card) => (card.data?.colors ?? []).map((color) => [colorLabel(color), card.copies] as [string, number]))),
     kinds: tally(cards.map((card) => [mainKind(game, card.data as CardData), card.copies])),
+    counter: game === 'onepiece' && cards.length ? { total: counters.reduce((sum, item) => sum + item.value * item.copies, 0), cards: counters.reduce((sum, item) => sum + item.copies, 0) } : null,
   };
 }
 

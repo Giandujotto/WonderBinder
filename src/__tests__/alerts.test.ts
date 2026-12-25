@@ -27,7 +27,7 @@ async function open() {
 }
 const card: NewCard = {
   game: 'magic', name: 'A', nameEn: 'A', nameIt: null, externalId: 'a', source: 'scryfall', setName: 'S', collectorNumber: '1', rarity: null, colors: [], typeLine: null,
-  language: 'it', quantity: 1, condition: 'Near Mint', foil: false, purchasePrice: null, marketValue: null, imageUri: null,
+  language: 'it', quantity: 1, condition: 'Near Mint', foil: false, purchasePrice: null, imageUri: null,
 };
 /** A day of January 2027, in the evening unless told otherwise. */
 const on = (day: number, hour = 20) => new Date(2027, 0, day, hour);
@@ -118,5 +118,26 @@ describe('alerts kept in the database', () => {
     expect(await read(20, on(5))).toHaveLength(1);
     await removeCard(db, id);
     expect(await listPriceAlerts(db)).toEqual([]);
+  });
+});
+
+describe('One Piece copies saved by older versions', () => {
+  it('lose the foil mark, joining an identical copy, and start their prices again once', async () => {
+    const db = await open();
+    const nami: NewCard = { ...card, game: 'onepiece', name: 'Nami', externalId: 'n', source: 'optcg' };
+    await addCard(db, { ...nami, quantity: 2 });
+    await addCard(db, { ...nami, foil: true });
+    const other = await addCard(db, card);
+    const day = on(5);
+    const save = async () => recordPrices(db, await listCards(db), Object.fromEntries((await listCards(db)).map((item) => [item.id, { price: 3 }])), day);
+    await save();
+    await db.execAsync('PRAGMA user_version = 0');
+    await initializeDatabase(db);
+    const cards = await listCards(db, 'onepiece');
+    expect(cards.map((item) => [item.quantity, item.foil])).toEqual([[3, false]]);
+    expect(await db.getAllAsync('SELECT card_id FROM price_history')).toEqual([expect.objectContaining({ card_id: other })]);
+    await save();
+    await initializeDatabase(db);
+    expect(await db.getAllAsync('SELECT card_id FROM price_history')).toHaveLength(2);
   });
 });

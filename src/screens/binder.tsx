@@ -9,7 +9,7 @@ import { normalizeText } from '../catalog/cache';
 import { Chip, IconButton, ScanButton, ScreenHeader } from '../components/ui';
 import { EmptyBinder, GridCard, ListCard, type ShownCard } from '../components/binder/BinderCards';
 import { FilterMenu, FilterRow } from '../components/binder/BinderFilters';
-import { marketLabel } from '../catalog/cardmarket';
+
 import { shownPrice, useBinderPrices, type PriceSource, type ShownPrice } from './binderPrices';
 import { GroupCardPicker } from '../components/GroupCardPicker';
 import { AddToGroupPanel, GroupBar, groupLabel, SectionBar } from '../components/Groups';
@@ -173,7 +173,7 @@ export default function BinderScreen() {
 
   // Levels, text and legality are read when something on screen needs them: the filters or a deck.
   const format = activeGroup?.format ?? null;
-  const needsData = showFilters || format !== null || [gameFilters.cost, gameFilters.attribute, gameFilters.archetype, gameFilters.legality].some((value) => value !== 'all');
+  const needsData = showFilters || format !== null || [gameFilters.cost, gameFilters.counter, gameFilters.power, gameFilters.atk, gameFilters.def, gameFilters.inkwell, gameFilters.attribute, gameFilters.archetype, gameFilters.legality].some((value) => value !== 'all');
   const dataKey = needsData ? cards.map(dataKeyOf).join('|') : '';
   useEffect(() => {
     if (!dataKey) return undefined;
@@ -270,7 +270,7 @@ export default function BinderScreen() {
       router.push('/cardtrader');
     },
   );
-  const sourceLabel = source === 'cardtrader' ? 'CardTrader' : marketLabel(game.id);
+  const sourceLabel = source === 'cardtrader' ? 'CardTrader' : 'Cardmarket';
 
   const sorted = useMemo(() => {
     if (sort === 'recent') return filtered;
@@ -421,7 +421,7 @@ export default function BinderScreen() {
         {hasCardTrader !== null && allCards.length > 0 && (
           <View style={styles.sourceRow}>
             <Text style={type.caption}>Prezzi da</Text>
-            <Chip label={marketLabel(game.id)} active={source === 'cardmarket'} color={game.color} onPress={() => choosePriceSource('cardmarket')} />
+            <Chip label="Cardmarket" active={source === 'cardmarket'} color={game.color} onPress={() => choosePriceSource('cardmarket')} />
             <Chip label="CardTrader" active={source === 'cardtrader'} color={game.color} onPress={hasCardTrader ? () => choosePriceSource('cardtrader') : askForToken} />
           </View>
         )}
@@ -538,6 +538,11 @@ export default function BinderScreen() {
               />
               {loadingData && dataFacets.legality.length === 0 && dataFacets.cost.length === 0 && <Text style={type.caption}>Carico costi, livelli e formati…</Text>}
               <FilterRow label={COST_LABEL[game.id]} value={gameFilters.cost} onChange={setGameFilter('cost')} options={dataFacets.cost.map((v) => ({ value: v, label: v }))} color={game.color} />
+              <FilterRow label="Counter" value={gameFilters.counter} onChange={setGameFilter('counter')} options={dataFacets.counter.map((v) => ({ value: v, label: v === '0' ? 'Nessuno' : `+${v}` }))} color={game.color} />
+              <FilterRow label="Potenza" value={gameFilters.power} onChange={setGameFilter('power')} options={dataFacets.power.map((v) => ({ value: v, label: v }))} color={game.color} />
+              <FilterRow label="ATK" value={gameFilters.atk} onChange={setGameFilter('atk')} options={dataFacets.atk} color={game.color} />
+              <FilterRow label="DEF" value={gameFilters.def} onChange={setGameFilter('def')} options={dataFacets.def} color={game.color} />
+              <FilterRow label="Va nel calamaio" value={gameFilters.inkwell} onChange={setGameFilter('inkwell')} options={dataFacets.inkwell} color={game.color} />
               <FilterRow label="Attributo" value={gameFilters.attribute} onChange={setGameFilter('attribute')} options={dataFacets.attribute.map((v) => ({ value: v, label: v }))} color={game.color} />
               <FilterMenu
                 label="Archetipo" value={gameFilters.archetype} values={dataFacets.archetype} count={(v) => dataFacets.counts.archetype.get(v) ?? 0}

@@ -7,11 +7,11 @@ import { ActivityIndicator, KeyboardAvoidingView, Platform, Pressable, ScrollVie
 import { notify } from '../src/dialogs';
 import { addOrMergeCard, addWantedCard, CONDITIONS, GAMES, getCard, getGame, languagesFor, updateCard, type BinderCard, type GameId, type NewCard } from '../src/db/cards';
 import { useCatalogProviders } from '../src/catalog';
-import { getCardmarketPrices, marketLabel, type MarketPrice } from '../src/catalog/cardmarket';
+import { getCardmarketPrices, type MarketPrice } from '../src/catalog/cardmarket';
 import { findPrinting } from '../src/catalog/relink';
 import { bestPrinting, catalogFields, catalogImage, storedCatalogCard } from '../src/catalog/save';
 import type { CatalogCard, CatalogPrinting } from '../src/catalog/types';
-import { onlyFoil, printingInLanguage, versionKeyOf, versionsOf } from '../src/catalog/versions';
+import { hasFinish, onlyFoil, printingInLanguage, versionKeyOf, versionsOf } from '../src/catalog/versions';
 import { promoVersions, regularVersion, foldedPromoSets } from '../src/catalog/promos';
 import { CardArt, Chip, ScanButton, ScreenHeader, SectionLabel } from '../src/components/ui';
 import { ArtViewer, CardInfoPanel, useCardData } from '../src/components/CardInfo';
@@ -309,7 +309,7 @@ export default function AddCardScreen() {
       const fields: Partial<NewCard> = chosen
         ? catalogFields(game, provider, chosen)
         : { name: name.trim(), setName: manualSet.trim() || null, collectorNumber: collectorNumber.trim() || null };
-      const copy = { quantity, condition, foil: game !== 'yugioh' && copyFoil, language: language ?? fields.language ?? null };
+      const copy = { quantity, condition, foil: hasFinish(game) && copyFoil, language: language ?? fields.language ?? null };
 
       // Download the image only for a new printing (or an image that was never saved on the device).
       const samePrinting = Boolean(existing && chosen
@@ -326,7 +326,7 @@ export default function AddCardScreen() {
       if (wantedFor !== null) {
         const id = await addWantedCard(db, {
           game, name: displayName, nameEn: null, nameIt: null, externalId: null, source: null, setName: null, collectorNumber: null, rarity: null,
-          colors: null, typeLine: null, purchasePrice: null, marketValue: null, ...fields, ...copy, imageUri: chosen?.imageUrl ?? null,
+          colors: null, typeLine: null, purchasePrice: null, ...fields, ...copy, imageUri: chosen?.imageUrl ?? null,
         });
         const sectionId = Number(params.sectionId ?? MAIN_SECTION);
         const already = (await listGroupContents(db, game)).get(wantedFor)?.get(sectionId)?.get(id) ?? 0;
@@ -352,7 +352,7 @@ export default function AddCardScreen() {
           colors: null,
           typeLine: null,
           purchasePrice: null,
-          marketValue: null,
+         
           ...fields,
           ...copy,
           imageUri,
@@ -592,7 +592,7 @@ export default function AddCardScreen() {
               {language ? languagesFor(game).find((item) => item.id === language)?.label ?? language.toUpperCase() : 'Scegli la lingua della tua copia'}
               {language && printing?.language && printing.language !== language ? ' · nel catalogo c’è solo un’altra lingua: immagine e dati restano quelli' : ''}
             </Text>
-            {game !== 'yugioh' ? (
+            {hasFinish(game) ? (
               <>
                 <Text style={[styles.fieldLabel, styles.fieldSpacing]}>Finitura</Text>
                 <View style={styles.conditions}>
@@ -624,8 +624,8 @@ export default function AddCardScreen() {
 
           {isEditing && market && market.price !== null && (
             <View style={styles.marketPanel}>
-              <Text style={styles.marketTitle}>{marketLabel(game)}</Text>
-              <Text style={styles.marketMeta}>{game === 'onepiece' ? `€ ${market.price.toFixed(2)} · mercato americano, convertito in euro` : `Trend € ${market.price.toFixed(2)}${market.note ? ` · ${market.note}` : ''}`}</Text>
+              <Text style={styles.marketTitle}>Cardmarket</Text>
+              <Text style={styles.marketMeta}>{`Trend € ${market.price.toFixed(2)}${market.note ? ` · ${market.note}` : ''}`}</Text>
             </View>
           )}
 

@@ -36,7 +36,7 @@ async function open() {
 }
 const card = (name: string, quantity: number, extra: Partial<NewCard> = {}): NewCard => ({
   game: 'magic', name, nameEn: name, nameIt: null, externalId: `id-${name}`, source: 'scryfall', setName: 'Set A', collectorNumber: '1', rarity: null, colors: ['R', 'G'], typeLine: null,
-  language: 'it', quantity, condition: 'Near Mint', foil: true, purchasePrice: 1.5, marketValue: null, imageUri: 'file:///x/card-photos/a.jpg', ...extra,
+  language: 'it', quantity, condition: 'Near Mint', foil: true, purchasePrice: 1.5, imageUri: 'file:///x/card-photos/a.jpg', ...extra,
 });
 async function filled() {
   const db = await open();

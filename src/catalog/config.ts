@@ -8,5 +8,8 @@ export const YGO_INDEX_URL =
   process.env.EXPO_PUBLIC_YGO_INDEX_URL ??
   'https://raw.githubusercontent.com/Giandujotto/WonderBinder/ygo-data/ygo-index.json';
 
+/** One Piece banned cards and blocks, published with the index above by the same workflow. */
+export const ONEPIECE_RULES_URL = 'https://raw.githubusercontent.com/Giandujotto/WonderBinder/ygo-data/onepiece-rules.json';
+
 /** How old the local Yu-Gi-Oh! index may get before the app fetches a new one. */
 export const YGO_INDEX_MAX_AGE = 7 * 24 * 60 * 60 * 1000;

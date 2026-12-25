@@ -26,7 +26,7 @@ export async function catalogImage(printing: CatalogPrinting): Promise<string | 
 }
 
 /** Binder fields that come from the catalog printing. */
-export function catalogFields(game: GameId, provider: CardCatalogProvider, chosen: CatalogPrinting): Omit<NewCard, 'quantity' | 'condition' | 'foil' | 'imageUri' | 'purchasePrice' | 'marketValue'> {
+export function catalogFields(game: GameId, provider: CardCatalogProvider, chosen: CatalogPrinting): Omit<NewCard, 'quantity' | 'condition' | 'foil' | 'imageUri' | 'purchasePrice'> {
   return {
     game,
     name: chosen.nameIt ?? chosen.name,

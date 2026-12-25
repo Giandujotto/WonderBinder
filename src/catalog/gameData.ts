@@ -61,7 +61,7 @@ export type YgoCard = {
   id: number; name: string; desc?: string; type?: string; frameType?: string; race?: string;
   atk?: number | null; def?: number | null; level?: number | null; linkval?: number; attribute?: string; archetype?: string;
   banlist_info?: { ban_tcg?: string; ban_ocg?: string; ban_goat?: string };
-  misc_info?: { formats?: string[] }[];
+  misc_info?: { formats?: string[]; genesys_points?: number }[];
   card_images?: { id: number; image_url?: string; image_url_cropped?: string }[];
 };
 
@@ -71,6 +71,10 @@ export function yugiohData(card: YgoCard, italian: YgoCard | undefined, id: stri
   const formats = card.misc_info?.[0]?.formats;
   const legality = (format: string, status: string | undefined): Legality =>
     (status && YGO_LEGALITY[status]) || (formats && !formats.includes(format) ? 'not_legal' : 'legal');
+  // Genesys has no ban list: every TCG card, for its points, but Link and Pendulum monsters.
+  // Without its points a card is not called legal: a missing number is not a zero.
+  const points = card.misc_info?.[0]?.genesys_points;
+  const genesys: Legality | undefined = /link|pendulum/.test(card.frameType ?? '') || (formats && !formats.includes('TCG')) ? 'not_legal' : points === undefined ? undefined : 'legal';
   const stats: [string, string][] = [];
   const value = (number: number | null | undefined) => (number === null || number === undefined || number < 0 ? '?' : String(number));
   const monster = card.atk !== undefined && card.atk !== null;
@@ -96,14 +100,17 @@ export function yugiohData(card: YgoCard, italian: YgoCard | undefined, id: stri
       tcg: legality('TCG', card.banlist_info?.ban_tcg),
       ocg: legality('OCG', card.banlist_info?.ban_ocg),
       goat: legality('GOAT', card.banlist_info?.ban_goat),
+      ...(genesys ? { genesys } : {}),
     },
+    ...(points && genesys === 'legal' ? { points } : {}),
     image: picture?.image_url,
     art: picture?.image_url_cropped,
   };
 }
 
+/** With format=genesys every card is still returned, and its points are filled in. */
 export async function ygoCards(ids: string[], italian: boolean): Promise<YgoCard[]> {
-  const response = await fetch(`https://db.ygoprodeck.com/api/v7/cardinfo.php?id=${ids.join(',')}${italian ? '&language=it' : '&misc=yes'}`, { headers: { Accept: 'application/json', ...REQUEST_HEADERS } });
+  const response = await fetch(`https://db.ygoprodeck.com/api/v7/cardinfo.php?id=${ids.join(',')}${italian ? '&language=it' : '&misc=yes&format=genesys'}`, { headers: { Accept: 'application/json', ...REQUEST_HEADERS } });
   // 400: none of these cards exists (in Italian).
   if (response.status === 400) return [];
   if (!response.ok) throw new Error(`YGOPRODeck ${response.status}`);

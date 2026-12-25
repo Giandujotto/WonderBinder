@@ -1,4 +1,8 @@
+import type { GameId } from '../db/cards';
 import type { CatalogPrinting } from './types';
+
+/** Games where a copy is foil or not. For Yu-Gi-Oh! the rarity says it, for One Piece the version. */
+export const hasFinish = (game: GameId) => game !== 'yugioh' && game !== 'onepiece';
 
 /**
  * Versions of a card inside one set, with the language left out: the language is chosen apart,

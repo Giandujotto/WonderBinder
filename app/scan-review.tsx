@@ -1,5 +1,5 @@
 import { foldedPromoSets, promoVersions, regularVersion } from '../src/catalog/promos';
-import { finishWithoutLanguage, onlyFoil, printingInLanguage, versionKeyOf, versionsOf } from '../src/catalog/versions';
+import { finishWithoutLanguage, hasFinish, onlyFoil, printingInLanguage, versionKeyOf, versionsOf } from '../src/catalog/versions';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { router, useLocalSearchParams } from 'expo-router';
 import { useSQLiteContext } from 'expo-sqlite';
@@ -172,9 +172,9 @@ export default function ScanReviewScreen() {
           language: item.language ?? fields.language,
           quantity: item.quantity,
           condition: item.condition,
-          foil: game !== 'yugioh' && foilOf(item),
+          foil: hasFinish(game) && foilOf(item),
           purchasePrice: null,
-          marketValue: null,
+         
           imageUri: await catalogImage(chosen),
         });
         saved += 1;
@@ -344,7 +344,7 @@ export default function ScanReviewScreen() {
                           <Chip key={condition.id} label={condition.short} active={item.condition === condition.id} color={currentGame.color} onPress={() => update(item.key, () => ({ condition: condition.id }))} />
                         ))}
                       </View>
-                      {game !== 'yugioh' && (
+                      {hasFinish(game) && (
                         <>
                           <Text style={[styles.fieldLabel, styles.spacing]}>Finitura</Text>
                           <View style={styles.chips}>

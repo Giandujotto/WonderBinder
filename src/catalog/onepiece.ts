@@ -1,5 +1,7 @@
 import { cachedKeep, inBatches, normalizeText } from './cache';
 import type { CardData } from './cardData';
+import extraDons from './donCards.json';
+import { onePieceLegality, onePieceRules } from './onepieceRules';
 import { readDonName, readOnePieceName } from './onepieceVersions';
 import type { CardCatalogProvider, CatalogCard, CatalogPrinting } from './types';
 
@@ -20,13 +22,14 @@ type OptcgApiCard = {
   card_image?: string;
   /** DON!! cards only: name and set together, "DON!! Card (Luffy) - One Piece Promotion Cards (OP-PR)". */
   optcg_don_name?: string;
+  thumbnail?: string;
   card_text?: string | null;
   card_cost?: string | number | null;
   card_power?: string | number | null;
   life?: string | number | null;
   counter_amount?: string | number | null;
   attribute?: string | null;
-  /** TCGplayer market price, in dollars. */
+  /** TCGplayer market price, in dollars: only tells the versions apart, see onepiecePrices.ts. */
   market_price?: number | null;
   /** Day of the price, "2026-12-22". */
   date_scraped?: string;
@@ -76,7 +79,7 @@ function loadCatalog(): Promise<Catalog> {
       return [] as OptcgApiCard[];
     })));
     const catalog = buildCatalog([...lists.flat(), ...decks], promos);
-    addDonCards(catalog, dons);
+    addDonCards(catalog, withMissingDons(dons));
     if (!catalog.size) throw new Error('OPTCG API unavailable');
     // Something is missing: usable now, but tried again at the next search.
     if (failed) catalogPromise = undefined;
@@ -117,6 +120,16 @@ function buildCatalog(cards: OptcgApiCard[], promos: OptcgApiCard[]): Catalog {
   return catalog;
 }
 
+/** The cards and pictures the live list lacks, from donCards.json; one it has by now is left out. */
+function withMissingDons(dons: OptcgApiCard[]): OptcgApiCard[] {
+  const key = (card: OptcgApiCard) => `${normalizeText(card.card_name)}|${normalizeText(card.set_name)}`;
+  const live = new Set(dons.map(key));
+  const extra = new Map((extraDons as OptcgApiCard[]).map((card) => [key(card), card]));
+  const pictured = dons.map((don) => (don.card_image ? don : { ...don, card_image: extra.get(key(don))?.card_image, thumbnail: extra.get(key(don))?.thumbnail }));
+  return [...pictured, ...(extraDons as OptcgApiCard[]).filter((card) => !live.has(key(card)))
+    .map((card) => ({ ...card, optcg_don_name: `${card.card_name} - ${card.set_name} (${card.set_id})` }))];
+}
+
 function addDonCards(catalog: Catalog, dons: OptcgApiCard[]) {
   const ids = new Set<string>();
   for (const don of dons) {
@@ -145,7 +158,7 @@ function addDonCards(catalog: Catalog, dons: OptcgApiCard[]) {
       setId: promo ? 'promo' : setCode,
       setCode,
       imageUrl: don.card_image || undefined,
-      thumbnailUrl: don.card_image || undefined,
+      thumbnailUrl: don.thumbnail ?? (don.card_image || undefined),
       rarity: 'DON!!',
       typeLine: 'DON!!',
       finishLabel: unique,
@@ -197,7 +210,7 @@ const present = (value: unknown): string | undefined => {
   return text && !/^(null|none|-)$/i.test(text) ? text : undefined;
 };
 
-/** Text and numbers of a card code. The source has no list of banned cards. */
+/** Text and numbers of a card code, with the formats it can be played in. */
 export async function onePieceData(code: string): Promise<CardData | null> {
   const printing = (await onePiecePrintings(code))[0];
   const card = rules.get(code);
@@ -221,6 +234,7 @@ export async function onePieceData(code: string): Promise<CardData | null> {
     stats,
     attribute: present(card.attribute),
     colors: printing.colors,
+    ...onePieceLegality(await onePieceRules(), code),
     ...(/any number of (this card|cards)/i.test(text ?? '') ? { maxCopies: null } : {}),
     image: printing.imageUrl,
   };
@@ -229,18 +243,12 @@ export async function onePieceData(code: string): Promise<CardData | null> {
 /** "don", "don!!", "don luffy", but not "donquixote". */
 const DON_QUERY = /^don(?:!+\s*|\s+|$)(.*)$/;
 
-/** One result per DON!! artwork, showing the version that has all the words ("luffy gold"). */
+/** Every DON!! card with all the words ("luffy gold"): "Alternate Art" is a different picture in each set. */
 function searchDon(catalog: Catalog, words: string[]): CatalogCard[] {
   return [...catalog.entries()].filter(([key]) => key.startsWith(DON_KEY)).flatMap(([, printings]) => {
-    const has = (text: string) => words.every((word) => normalizeText(text).includes(word));
-    if (has(printings[0].nameEn ?? '')) {
-      const first = printings.find((p) => p.finishLabel === 'Normale') ?? printings[0];
-      return [{ ...first, name: first.nameEn ?? first.name }];
-    }
-    const match = printings.find((p) => has(`${p.name} ${p.setName ?? ''}`));
-    return match ? [match] : [];
+    return printings.filter((p) => { const text = normalizeText(`${p.name} ${p.setName ?? ''} ${p.setCode ?? ''}`); return words.every((word) => text.includes(word)); });
     // The list then shows the set under the name, instead of "DON!!" twice.
-  }).map((card) => ({ ...card, typeLine: undefined })).sort((left, right) => left.name.localeCompare(right.name));
+  }).map((card) => ({ ...card, typeLine: undefined })).sort((left, right) => left.name.localeCompare(right.name) || (left.setCode ?? '').localeCompare(right.setCode ?? ''));
 }
 
 /** One Piece via OPTCG API. Cards are printed in English (no Italian edition exists). */
@@ -250,7 +258,7 @@ export const onepieceProvider: CardCatalogProvider = {
   label: 'OPTCG API',
   searchHint: 'Nome inglese o codice, es. Luffy o OP01-024. Per le DON!!: “DON” o “DON Luffy”',
   // All the DON!! artworks can be browsed: they have no code to search for.
-  resultLimit: (query) => (DON_QUERY.test(normalizeText(query)) ? 200 : undefined),
+  resultLimit: (query) => (DON_QUERY.test(normalizeText(query)) ? 400 : undefined),
   async search(query: string, signal?: AbortSignal): Promise<CatalogCard[]> {
     const wanted = normalizeText(query);
     if (wanted.length < 2) return [];

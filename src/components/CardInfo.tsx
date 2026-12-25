@@ -59,11 +59,12 @@ export function CardInfoPanel({ data, game }: { data: CardData | null | undefine
         ) : null}
         {data.text ? <Text style={styles.text} selectable>{data.text}</Text> : null}
         {data.text && data.textLanguage === 'en' ? <Text style={type.caption}>Per questa versione il testo è disponibile solo in inglese.</Text> : null}
+        {data.notWith?.length ? <Text style={type.caption}>Non può stare nello stesso mazzo con {data.notWith.join(', ')}.</Text> : null}
         {formats.length > 0 && (
           <View style={styles.formats}>
             {formats.map((format) => {
               const status = LEGALITY[data.legal?.[format.id] ?? 'not_legal'];
-              return <Text key={format.id} style={styles.format}>{format.label} <Text style={{ color: status.color, fontWeight: '800' }}>{status.label}</Text></Text>;
+              return <Text key={format.id} style={styles.format}>{format.label} <Text style={{ color: status.color, fontWeight: '800' }}>{status.label}{format.id === 'genesys' && data.points ? ` · ${data.points} punti` : ''}</Text></Text>;
             })}
           </View>
         )}

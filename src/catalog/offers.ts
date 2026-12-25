@@ -3,6 +3,7 @@
  * so they can be tested on their own.
  */
 import type { BinderCard } from '../db/cards';
+import { hasFinish } from './versions';
 
 type ApiRecord = Record<string, unknown>;
 
@@ -117,7 +118,7 @@ export type PriceMatch = {
 export function closestOffer(card: BinderCard, products: ApiRecord[]): PriceMatch | null {
   const wantedLanguage = card.language ?? (card.game === 'onepiece' ? 'en' : null);
   const wantedCondition = APP_TO_CT[card.condition] ?? 1;
-  const careAboutFoil = card.game !== 'yugioh';
+  const careAboutFoil = hasFinish(card.game);
   let best: { key: number[]; match: PriceMatch } | null = null;
   for (const product of products) {
     if (product.graded === true) continue;

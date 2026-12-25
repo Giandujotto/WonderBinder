@@ -1,6 +1,7 @@
-name: Yu-Gi-Oh! index
+name: Card data
 
-# Rebuilds the compact Yu-Gi-Oh! search index once a month (on the 1st) and publishes it on the `ygo-data` branch.
+# Rebuilds the compact Yu-Gi-Oh! search index and the One Piece deck rules (banned cards, blocks) once a
+# month (on the 1st) and publishes them on the `ygo-data` branch.
 # The app downloads it from EXPO_PUBLIC_YGO_INDEX_URL (see src/catalog/config.ts).
 on:
   schedule:
@@ -20,13 +21,19 @@ jobs:
           node-version: 22
       - name: Build index
         run: node scripts/build-yugioh-index.mjs https://github.com/SantiagoRivera92/excavate-database-process/releases/latest/download/datadump.json /tmp/ygo-index.json
+      - name: Read the One Piece rules
+        # When the official site changes, the rules already published stay in place.
+        run: |
+          node scripts/build-onepiece-rules.mjs /tmp/onepiece-rules.json \
+            || curl -sfL https://raw.githubusercontent.com/${{ github.repository }}/ygo-data/onepiece-rules.json -o /tmp/onepiece-rules.json \
+            || cp src/catalog/onepieceRules.json /tmp/onepiece-rules.json
       - name: Publish to ygo-data branch
         run: |
           mkdir /tmp/publish && cd /tmp/publish
           git init -q -b ygo-data
-          cp /tmp/ygo-index.json .
+          cp /tmp/ygo-index.json /tmp/onepiece-rules.json .
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add ygo-index.json
-          git commit -q -m "Yu-Gi-Oh! index $(date -u +%F)"
+          git add ygo-index.json onepiece-rules.json
+          git commit -q -m "Card data $(date -u +%F)"
           git push -f "https://x-access-token:${{ secrets.GITHUB_TOKEN }}@github.com/${{ github.repository }}.git" ygo-data

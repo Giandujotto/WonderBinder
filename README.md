@@ -47,7 +47,7 @@ La prima esecuzione può chiedere di configurare/collegare il progetto EAS e le 
 | Magic | [Scryfall](https://scryfall.com/docs/api) | italiano + inglese, ricerca live |
 | Yu-Gi-Oh! | indice notturno da [excavate-database-process](https://github.com/SantiagoRivera92/excavate-database-process) (MIT), immagini [YGOPRODeck](https://ygoprodeck.com/api-guide/) | italiano + inglese, ricerca offline |
 | Pokémon | [TCGdex](https://tcgdex.dev) | italiano + inglese, ricerca live |
-| One Piece | [OPTCG API](https://optcgapi.com) | inglese (non esiste un'edizione italiana) |
+| One Piece | [OPTCG API](https://optcgapi.com); le DON!! che le mancano da [TCGCSV](https://tcgcsv.com), in `src/catalog/donCards.json` (da rigenerare a ogni nuovo set con `node scripts/build-don-cards.mjs`) | inglese (non esiste un'edizione italiana) |
 
 Le risposte vengono memorizzate sul dispositivo per 24 ore.
 
@@ -61,9 +61,16 @@ YGOPRODeck non ha i nomi italiani delle carte recenti, quindi l'app usa un indic
 - Finché l'indice non è disponibile la ricerca usa YGOPRODeck online (meno nomi italiani recenti).
 - Per generarlo a mano: `node scripts/build-yugioh-index.mjs` (scarica il dump, ~160 MB, e scrive `ygo-index.json`).
 
+### Formati e carte bandite
+
+Le legalità arrivano dai cataloghi, con due eccezioni:
+
+- **One Piece**: carte bandite, coppie vietate e blocchi (lo Standard ammette dal blocco 2 da aprile 2026, uno in più ogni aprile; Extra li ammette tutti) sono in `src/catalog/onepieceRules.json`, letti dal [sito ufficiale](https://en.onepiece-cardgame.com/rules/restriction.html) con `node scripts/build-onepiece-rules.mjs`. Lo stesso workflow mensile dell’indice Yu-Gi-Oh! li pubblica sul branch `ygo-data`, da cui l’app prende quelli più recenti senza bisogno di una build.
+- **Yu-Gi-Oh! Genesys**: i punti delle carte vengono da YGOPRODeck (`format=genesys`), il limite è 100.
+
 ### Prezzi
 
-**Cardmarket** (sempre, senza token): il prezzo trend di Cardmarket ripubblicato dai cataloghi gratuiti, Scryfall per Magic (stampa inglese dello stesso numero, foil o normale), TCGdex per Pokémon (normale o holo) e YGOPRODeck per Yu-Gi-Oh! (un prezzo per carta: il minimo tra le stampe). Per One Piece non c’è una fonte gratuita: in modifica resta il link alla ricerca su Cardmarket. Cardmarket non ha un’API pubblica per app come questa, e le sue pagine non vengono lette.
+**Cardmarket** (sempre, senza token): il prezzo trend di Cardmarket ripubblicato dai cataloghi gratuiti, Scryfall per Magic (stampa inglese dello stesso numero, foil o normale), TCGdex per Pokémon (normale o holo) e YGOPRODeck per Yu-Gi-Oh! (un prezzo per carta: il minimo tra le stampe). Per One Piece, Lorcana e Riftbound si usano i listini giornalieri che Cardmarket stessa pubblica come file. Il listino di One Piece non dice quale prodotto è quale versione: `src/catalog/onepiecePrices.ts` lo ricava dal set inglese e dall’ordine dei prezzi, usando il prezzo americano solo come metro (non viene mai mostrato); se resta un dubbio il prezzo è marcato “versione stimata”. Le promo di One Piece non hanno prezzo Cardmarket. Cardmarket non ha un’API pubblica per app come questa, e le sue pagine non vengono lette.
 
 **CardTrader** (facoltativo):
 

@@ -161,6 +161,22 @@ export function readOnePieceCode(text: string): string | null {
   return `${prefix}-${digits(match[2])}`;
 }
 
+/** The rarity box right of a One Piece code: "OP05-119 SEC 2", or a line of its own just after it. */
+export function readOnePieceRarity(lines: OcrLine[], codeLine: OcrLine): string | null {
+  const text = codeLine.text.toUpperCase();
+  const code = text.match(ONE_PIECE_CODE);
+  if (!code) return null;
+  const box = /^[^A-Z0-9]*(SEC|SR|UC|TR|C|R|L)(?![A-Z])/;
+  const after = text.slice((code.index ?? 0) + code[0].length).match(box);
+  if (after) return after[1];
+  const right = lines.filter((line) => line !== codeLine
+    && Math.abs(line.top - codeLine.top) <= codeLine.height
+    && line.left > codeLine.left
+    && line.left - codeLine.left <= codeLine.height * 12
+    && /^(SEC|SR|UC|TR|C|R|L)(\s*\d)?$/.test(line.text.trim().toUpperCase()));
+  return right.length === 1 ? right[0].text.trim().toUpperCase().match(box)?.[1] ?? null : null;
+}
+
 /** Guards against a wrong number read off the card: the name must look similar, OCR typos allowed. */
 export function nameMatches(card: { name?: string; nameEn?: string; nameIt?: string }, name: string) {
   const target = plain(name).replace(/[^a-z0-9]/g, '');

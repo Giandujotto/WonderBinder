@@ -4,7 +4,7 @@ import { useSQLiteContext } from 'expo-sqlite';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { AppState, Image, Pressable, ScrollView, StyleSheet, Text, useWindowDimensions, View } from 'react-native';
 import { BinderCard, GAMES, listCards, type Game } from '../src/db/cards';
-import { getCardmarketPrices, marketLabel, type MarketPrice } from '../src/catalog/cardmarket';
+import { getCardmarketPrices, type MarketPrice } from '../src/catalog/cardmarket';
 import { getAlertPercent } from '../src/alertSetting';
 import { listPriceAlerts, updatePriceAlerts, type PriceAlert } from '../src/db/alerts';
 import { dayOf, recordPrices } from '../src/db/history';
@@ -90,7 +90,7 @@ export default function HomeScreen() {
         entry.priced = true;
         value += price * card.quantity;
         priced = true;
-        sources.add(marketLabel(card.game));
+        sources.add('Cardmarket');
       }
     }
     return { byGame, total: cards.reduce((sum, card) => sum + card.quantity, 0), unique: cards.length, value: priced ? value : null, sources: [...sources].join(' + ') };

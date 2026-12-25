@@ -4,7 +4,7 @@ import { allOnePiecePrintings } from './onepiece';
 import { loadLorcana } from './lorcana';
 import { loadRiftbound } from './riftbound';
 import { riftProducts, type GuideProduct } from './riftPrices';
-import { dollarsToEuros, printingOf, usEstimate } from './usPrices';
+import { englishExpansions, onePieceProducts, PROMO_DONS, printingOf, type MarketProduct } from './onepiecePrices';
 import { scryfallCollection, type ScryfallCard } from './scryfall';
 import { pokemonCardId } from './pokemon';
 import { yugiohPasscode } from './yugioh';
@@ -14,19 +14,14 @@ import { yugiohPasscode } from './yugioh';
  * public API for an app like this, and its pages must not be scraped):
  * - Magic: Scryfall "eur" / "eur_foil" (Cardmarket trend of the printing, English copy);
  * - Pokémon: TCGdex "cardmarket.trend" / "trend-holo";
- * - Lorcana and Riftbound: the price guide Cardmarket itself publishes as a daily file, one per game;
+ * - One Piece, Lorcana and Riftbound: the price guide Cardmarket itself publishes as a daily file;
  * - Yu-Gi-Oh!: YGOPRODeck "cardmarket_price", one price per card (cheapest printing).
- * One Piece has no Cardmarket source that tells the versions apart: OPTCG API's US market price
- * (dollars, exact version) turned into euros, always marked as an estimate.
  */
 export type MarketPrice = {
   price: number | null;
   /** What the price refers to when it is not exactly the owned copy. */
   note?: string;
 };
-
-/** Where the prices of a game come from, as shown to the user. */
-export const marketLabel = (game: GameId) => (game === 'onepiece' ? 'Stima USA' : 'Cardmarket');
 
 const HOUR = 60 * 60 * 1000;
 
@@ -122,20 +117,7 @@ async function yugiohPrices(cards: BinderCard[], result: Record<number, MarketPr
   }
 }
 
-// --- One Piece -----------------------------------------------------------------------------------
-
-async function onePiecePrices(cards: BinderCard[], result: Record<number, MarketPrice>) {
-  if (!cards.length) return;
-  const [printings, rate] = await Promise.all([allOnePiecePrintings(), dollarsToEuros()]);
-  if (!rate) return;
-  const byId = new Map(printings.map((printing) => [printing.externalId, printing]));
-  for (const card of cards) {
-    const estimate = usEstimate(printingOf(card, byId), rate);
-    if (estimate) result[card.id] = estimate;
-  }
-}
-
-// --- Lorcana and Riftbound: Cardmarket's own daily price guide -------------------------------------
+// --- One Piece, Lorcana and Riftbound: Cardmarket's own daily price guide --------------------------
 
 const DOWNLOADS = 'https://downloads.s3.cardmarket.com/productCatalog';
 type GuideRow = { idProduct: number; trend?: number | null; avg?: number | null; 'trend-foil'?: number | null; 'avg-foil'?: number | null };
@@ -158,6 +140,36 @@ function fromGuide(card: BinderCard, prices: [number | null, number | null] | un
   return { price, note: price !== null && (card.foil ? foil === null : normal === null) ? (card.foil ? 'non foil' : 'foil') : undefined };
 }
 
+async function productList(file: string): Promise<GuideProduct[]> {
+  const response = await fetch(`${DOWNLOADS}/productList/${file}.json`, { headers: { Accept: 'application/json' } });
+  if (!response.ok) throw new Error(`Listino Cardmarket non disponibile (${response.status}).`);
+  return ((await response.json()) as { products?: GuideProduct[] }).products ?? [];
+}
+
+/** The One Piece products of the English expansions, the only ones kept on the phone. */
+function onePieceListings(): Promise<{ products: MarketProduct[]; expansions: [string, number][] }> {
+  return cached('cardmarket:onepiece:v1', async () => {
+    const [singles, sealed] = (await Promise.all([productList('products_singles_18'), productList('products_nonsingles_18')]))
+      .map((list) => list.map(({ idProduct, name, idExpansion }): MarketProduct => [idProduct, name, idExpansion]));
+    const expansions = englishExpansions(singles, sealed);
+    const kept = new Set([...expansions.values(), PROMO_DONS]);
+    return { products: singles.filter(([, , expansion]) => kept.has(expansion)), expansions: [...expansions] };
+  }, 24 * HOUR);
+}
+
+async function onePiecePrices(cards: BinderCard[], result: Record<number, MarketPrice>) {
+  if (!cards.length) return;
+  const [printings, { products, expansions }, guide] = await Promise.all([allOnePiecePrintings(), onePieceListings(), priceGuide(18)]);
+  const found = onePieceProducts(printings, products, new Map(expansions), (id) => guide[id]?.[0] ?? null);
+  const byId = new Map(printings.map((printing) => [printing.externalId, printing]));
+  for (const card of cards) {
+    const printing = printingOf(card, byId);
+    const match = printing && found.get(printing.externalId);
+    const price = match ? guide[match.idProduct]?.[0] ?? null : null;
+    if (match && price !== null) result[card.id] = { price, note: match.certain ? undefined : 'versione stimata' };
+  }
+}
+
 async function lorcanaPrices(cards: BinderCard[], result: Record<number, MarketPrice>) {
   if (!cards.length) return;
   const [catalog, guide] = await Promise.all([loadLorcana(), priceGuide(19)]);
@@ -173,10 +185,7 @@ async function riftboundPrices(cards: BinderCard[], result: Record<number, Marke
     loadRiftbound(),
     priceGuide(22),
     cached('cardmarket:products:22', async () => {
-      const response = await fetch(`${DOWNLOADS}/productList/products_singles_22.json`, { headers: { Accept: 'application/json' } });
-      if (!response.ok) throw new Error(`Listino Cardmarket non disponibile (${response.status}).`);
-      const list = ((await response.json()) as { products?: GuideProduct[] }).products ?? [];
-      return list.map(({ idProduct, name, idExpansion }) => ({ idProduct, name, idExpansion }));
+      return (await productList('products_singles_22')).map(({ idProduct, name, idExpansion }) => ({ idProduct, name, idExpansion }));
     }, 24 * HOUR),
   ]);
   const found = riftProducts(catalog, products, (id) => guide[id]?.[0] ?? guide[id]?.[1] ?? null);

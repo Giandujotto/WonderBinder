@@ -27,6 +27,10 @@ export type CardData = {
   /** Lorcana: whether it can go to the inkwell. */
   inkwell?: boolean;
   legal?: Record<string, Legality>;
+  /** Points the card costs in Yu-Gi-Oh! Genesys, when it costs any. */
+  points?: number;
+  /** One Piece codes that cannot be in the same deck. */
+  notWith?: string[];
   /** Copies allowed when the card says otherwise; null for any number. */
   maxCopies?: number | null;
   /** Large picture, artwork alone, and the other face. */

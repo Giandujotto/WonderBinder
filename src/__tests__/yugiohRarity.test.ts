@@ -56,7 +56,7 @@ const find = (printings: CatalogPrinting[], rarity: string, language = 'it', art
 
 const copy = (provider: CardCatalogProvider, printing: CatalogPrinting): NewCard => ({
   ...catalogFields('yugioh', provider, printing),
-  quantity: 1, condition: 'Near Mint', foil: false, purchasePrice: null, marketValue: null, imageUri: null,
+  quantity: 1, condition: 'Near Mint', foil: false, purchasePrice: null, imageUri: null,
 });
 
 describe('Yu-Gi-Oh! rarities of one set number', () => {

@@ -10,7 +10,7 @@ import { ensureYugiohIndex, findYugiohIdsByName, findYugiohPrintByCode, getYugio
 import type { OcrLine, ScanRead } from './ocr';
 import { NEW_GAMES } from './newGames';
 import { STAR_LIKENESS, starLikeness } from './star';
-import { collectorNumbers, guessName, nameMatches, readMagicExtraKind, readMagicSetLine, readsAsOnePieceSpecial, readsAsToken, readOnePieceCode, readYugiohCodes } from './codes';
+import { collectorNumbers, guessName, nameMatches, readMagicExtraKind, readMagicSetLine, readsAsOnePieceSpecial, readsAsToken, readOnePieceCode, readOnePieceRarity, readYugiohCodes } from './codes';
 
 export { guessName } from './codes';
 
@@ -221,16 +221,18 @@ async function identifyOnePiece({ lines, star }: ScanRead, name: string): Promis
     const code = readOnePieceCode(line.text);
     if (!code) continue;
     const printings = await onePiecePrintings(code).catch(() => []);
-    const marks = { star: star ? starLikeness(star) >= STAR_LIKENESS : null, special: readsAsOnePieceSpecial(lines, line) };
+    const marks = { star: star ? starLikeness(star) >= STAR_LIKENESS : null, special: readsAsOnePieceSpecial(lines, line), rarity: readOnePieceRarity(lines, line) };
     const found = pickOnePieceVersion(printings, marks);
     if (!found) continue;
-    const marked = marks.special || marks.star === true;
+    const marked = marks.special || marks.star === true || marks.rarity === 'TR';
+    // A rarity this code was never printed in: code or rarity was misread, so it must repeat.
+    const doubtful = marks.rarity !== null && !printings.some((printing) => printing.rarity === marks.rarity);
     return {
       kind: 'card',
       card: found.printing,
       via: 'code',
       // Without a mark, a second look: the star may have been blurred.
-      confirm: printings.length > 1,
+      confirm: printings.length > 1 || doubtful,
       version: { code, marked, certain: found.certain },
     };
   }

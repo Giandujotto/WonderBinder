@@ -71,7 +71,7 @@ const isSpecial = (printing: CatalogPrinting) => /\bSP\b/.test(printing.finishLa
 const isBeforeStar = (printing: CatalogPrinting) => /^OP-?0[1-3]$/i.test(printing.setCode ?? '');
 
 /** What the scanner saw next to the code; `star` is null when it could not look. */
-export type OnePieceMarks = { star: boolean | null; special: boolean };
+export type OnePieceMarks = { star: boolean | null; special: boolean; /** The box next to the code, when read. */ rarity?: string | null };
 
 /**
  * The version that agrees with the marks printed on the card. `certain` is false when other
@@ -86,9 +86,15 @@ export function pickOnePieceVersion(printings: CatalogPrinting[], marks: OnePiec
     candidates = printings.filter((p) => alternate(p) && !isBeforeStar(p));
     if (!candidates.length) candidates = printings.filter(alternate);
   }
-  const seen = candidates.length > 0;
+  let seen = candidates.length > 0;
   if (!seen) candidates = printings.filter((p) => !isAlternateLabel(p.finishLabel));
   if (!candidates.length) candidates = printings;
+  // "TR" is printed in a rarity of its own; the others rarely change, and SP cards are listed with either.
+  const sameRarity = marks.rarity && !marks.special ? candidates.filter((p) => p.rarity === marks.rarity) : [];
+  if (sameRarity.length) {
+    candidates = sameRarity;
+    if (marks.rarity === 'TR') seen = true;
+  }
   // The set in the code comes first, then the simplest version (plain "Arte alternativa" before manga).
   const code = (value: string | undefined) => (value ?? '').replace(/-/g, '').toUpperCase();
   const own = (p: CatalogPrinting) => code(p.setCode) === (p.collectorNumber ?? '').split('-')[0].toUpperCase();
