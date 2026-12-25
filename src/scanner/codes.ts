@@ -38,7 +38,10 @@ export function readYugiohCodes(text: string): YugiohCode[] {
       const plainNumber = tail.match(/^([A-Z1]{1,2})?([0-9OISB]{3})/);
       const letterNumber = tail.match(/^([A-Z1]{2})([A-Z][0-9OISBL]{2})/);
       const [, region = '', number] = plainNumber ?? letterNumber ?? [];
-      if (number) found.push({ set, region, number: digits(number), tail, language: YUGIOH_LANGUAGES[region] });
+      if (number) { found.push({ set, region, number: digits(number), tail, language: YUGIOH_LANGUAGES[region] }); continue; }
+      // Special Editions and promos of a set: "ITSE4", "ENSP1", "SE3". Kept as read: only the same number counts.
+      const special = tail.match(/^([A-Z1]{2})?([A-Z0-9]{2}[0-9OISBLK])/);
+      if (special) found.push({ set, region: special[1] ?? '', number: special[2], tail, language: YUGIOH_LANGUAGES[special[1] ?? ''] });
     }
   }
   return found;
@@ -135,6 +138,44 @@ export function collectorNumbers(lines: OcrLine[], setLine: OcrLine, setText: st
     }
   }
   return numbers.slice(0, 3);
+}
+
+// --- Magic frames without a set code: "Illus. Rebecca Guay / © 1993-1998 Wizards of the Coast, Inc. 229/350" ---
+
+/** `year` is missing when it was not readable: then only a number makes the line useful. */
+export type MagicOldFrame = { year?: number; number?: string; artist?: string };
+
+/** Copyright year, number and artist from the bottom of the old frames, and of the "retro" ones of today. */
+export function readMagicOldFrame(lines: OcrLine[]): MagicOldFrame | null {
+  for (const line of [...lines].sort((a, b) => b.top - a.top)) {
+    const owner = line.text.match(/w.{0,2}[zs]ards|\bcoast\b/i);
+    if (!owner) continue;
+    const before = line.text.slice(0, owner.index);
+    const years = [...before.matchAll(/(?<!\d)(?:199[3-9]|20[0-4]\d)(?!\d)/g)];
+    const last = years[years.length - 1];
+    // "1993-2901": the end of the range was misread, and its start is not the year of the card.
+    const year = last && !/^\s*[-–—]\s*\S/.test(before.slice(last.index + 4)) ? Number(last[0]) : undefined;
+    const printed = /(?:^|\s)([0-9OISBL|]{1,4})(?:\s*\/\s*([0-9OISBL|]{2,3}))?\s*$/i;
+    // After "Coast, Inc.", or on its own just to the right when OCR splits the line.
+    const height = Math.max(line.height, 8);
+    const after = line.text.match(/coast[\s.,]*(?:[il1|]nc[\s.,]*)?(.*)$/i)?.[1] ?? '';
+    const beside = lines.filter((other) => other !== line && other.left > line.left && Math.abs(other.top - line.top) <= height * 0.8 && other.height <= height * 1.5).map((other) => other.text.trim());
+    let number: string | undefined;
+    for (const text of [after, ...beside.filter((value) => /^[0-9OISBL|/\s]+$/i.test(value))]) {
+      const match = text.toUpperCase().match(printed);
+      // "2/2" is power and toughness, not a number out of a total.
+      if (!match || !/\d/.test(match[1]) || (match[2] && Number(digits(match[2])) < 50)) continue;
+      const value = Number(digits(match[1]));
+      if (value > 0) { number = String(value); break; }
+    }
+    if (!year && !number) continue;
+    const above = lines.filter((other) => other.top < line.top && line.top - other.top <= height * 4).sort((a, b) => b.top - a.top);
+    const credit = above.map((other) => other.text.match(/^\W*[il1|!]{2,4}us[.,:;]?\s*(.{3,})$/i)?.[1]).find(Boolean)
+      // Between 2003 and 2014 a small brush takes the place of "Illus.".
+      ?? above.map((other) => other.text.replace(/^[^\p{L}]+/u, '').trim()).find((text) => (text.match(/\p{L}/gu)?.length ?? 0) >= 5 && !/\d/.test(text));
+    return { ...(year ? { year } : {}), ...(number ? { number } : {}), ...(credit ? { artist: credit.trim() } : {}) };
+  }
+  return null;
 }
 
 // --- One Piece: card code at the bottom right, e.g. "OP01-024" or "ST10-005" ----------------

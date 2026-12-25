@@ -1,4 +1,4 @@
-import { cachedKeep, inBatches, normalizeText, rankByName } from './cache';
+import { cachedKeep, inBatches, normalizeText, rankByName, MAX_RESULTS } from './cache';
 import { identityFor, type CardData } from './cardData';
 import type { CardCatalogProvider, CatalogCard, CatalogPrinting } from './types';
 
@@ -197,9 +197,8 @@ export const riftboundProvider: CardCatalogProvider = {
       const shown = byCode ?? [...entries].reverse().find((card) => card.label === 'Normale') ?? entries[0];
       cards.push({ ...riftPrinting(shown), name: byCode ? riftPrinting(shown).name : shown.name });
     }
-    return rankByName(cards, query).slice(0, 40);
+    return rankByName(cards, query).slice(0, MAX_RESULTS);
   },
-  resultLimit: () => 40,
   async getPrintings(card) {
     const { byId, byName } = await loadRiftbound();
     const name = byId.get(card.externalId)?.name ?? card.nameEn ?? card.name;

@@ -1,4 +1,4 @@
-import { cachedKeep, inBatches, normalizeText, rankByName } from './cache';
+import { cachedKeep, inBatches, normalizeText, rankByName, MAX_RESULTS } from './cache';
 import { identityFor, type CardData } from './cardData';
 import type { CardCatalogProvider, CatalogCard, CatalogPrinting } from './types';
 
@@ -49,7 +49,7 @@ async function loadSeries(prefix: string, step: number, onFail: () => void): Pro
     const before = found.length;
     await inBatches(codes, 4, async (code) => {
       try {
-        const [en, it] = await Promise.all([loadSet('en', code), loadSet('it', code).catch(() => null)]);
+        const [en, it] = await Promise.all([loadSet('en', code), loadSet('it', code).catch(() => { onFail(); return null; })]);
         if (en?.cards.length) found.push({ code, en, it });
       } catch {
         onFail();
@@ -219,9 +219,8 @@ export const lorcanaProvider: CardCatalogProvider = {
       const nameIt = entries.find((entry) => entry.it)?.it?.fullName;
       cards.push({ ...lorcanaPrinting(plainest, plainest.it ? 'it' : 'en'), nameIt });
     }
-    return rankByName(cards, query).slice(0, 40);
+    return rankByName(cards, query).slice(0, MAX_RESULTS);
   },
-  resultLimit: () => 40,
   async getPrintings(card) {
     const { byName, byId } = await loadLorcana();
     const name = byId.get(lorcanaCardId(card.externalId))?.card.fullName ?? card.nameEn ?? card.name;

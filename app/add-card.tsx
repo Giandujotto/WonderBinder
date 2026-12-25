@@ -7,6 +7,7 @@ import { ActivityIndicator, KeyboardAvoidingView, Platform, Pressable, ScrollVie
 import { notify } from '../src/dialogs';
 import { addOrMergeCard, addWantedCard, CONDITIONS, GAMES, getCard, getGame, languagesFor, updateCard, type BinderCard, type GameId, type NewCard } from '../src/db/cards';
 import { useCatalogProviders } from '../src/catalog';
+import { MAX_RESULTS } from '../src/catalog/cache';
 import { getCardmarketPrices, type MarketPrice } from '../src/catalog/cardmarket';
 import { findPrinting } from '../src/catalog/relink';
 import { bestPrinting, catalogFields, catalogImage, storedCatalogCard } from '../src/catalog/save';
@@ -16,12 +17,15 @@ import { promoVersions, regularVersion, foldedPromoSets } from '../src/catalog/p
 import { CardArt, Chip, ScanButton, ScreenHeader, SectionLabel } from '../src/components/ui';
 import { ArtViewer, CardInfoPanel, useCardData } from '../src/components/CardInfo';
 import { Dropdown } from '../src/components/Dropdown';
+import { codeOfSet, useSetMarks, withCode } from '../src/catalog/setMarks';
 import { groupLabel } from '../src/components/Groups';
 import { groupsOfCard, leaveGroup, listGroupContents, listGroups, MAIN_SECTION, setGroupQuantity, type CardGroup } from '../src/db/groups';
 import { useHiddenGames } from '../src/games';
 import { colors, radius, type } from '../src/theme';
 
 const EXTRAS_KEY = 'search:magic:extras';
+/** Results shown at first; the others open with "Mostra altre". */
+const RESULTS_STEP = 12;
 
 const setKeyOf = (printing: CatalogPrinting) => printing.setId ?? printing.setCode ?? printing.setName ?? printing.externalId;
 const numberLabel = (printing: CatalogPrinting | undefined) =>
@@ -52,6 +56,7 @@ export default function AddCardScreen() {
 
   const [query, setQuery] = useState('');
   const [results, setResults] = useState<CatalogCard[]>([]);
+  const [shown, setShown] = useState(RESULTS_STEP);
   /** Magic only: also tokens, emblems, art cards, minigames… Remembered between searches. */
   const [extras, setExtras] = useState(false);
   useEffect(() => {
@@ -125,7 +130,7 @@ export default function AddCardScreen() {
       setSearchError('');
       try {
         const found = await provider.search(trimmed, controller.signal, { extras: game === 'magic' && extras });
-        if (!controller.signal.aborted) setResults(found.slice(0, provider.resultLimit?.(trimmed) ?? 12));
+        if (!controller.signal.aborted) { setResults(found); setShown(provider.resultLimit?.(trimmed) ?? RESULTS_STEP); }
       } catch (error) {
         if (controller.signal.aborted) return;
         console.warn('Catalog search failed', error);
@@ -171,6 +176,8 @@ export default function AddCardScreen() {
     // eslint-disable-next-line react-hooks/exhaustive-deps -- game changes together with provider.
   }, [selected, provider]);
 
+  const setMarks = useSetMarks(game);
+  const iconOf = (option: CatalogPrinting | undefined) => (option?.setName ? setMarks.get(option.setName)?.icon : undefined);
   /** Promo sets reached from the promo choice of their main set: not listed as sets. */
   const foldedSets = useMemo(() => foldedPromoSets(printings), [printings]);
   const setOptions = useMemo(() => {
@@ -239,7 +246,7 @@ export default function AddCardScreen() {
   const isWanted = existing?.quantity === 0;
 
   const hasQuery = query.trim().length >= 2;
-  const visibleResults = hasQuery ? results : [];
+  const visibleResults = hasQuery ? results.slice(0, shown) : [];
 
   const resetPrintings = (loading: boolean) => {
     setPrintings([]);
@@ -440,7 +447,7 @@ export default function AddCardScreen() {
                         <View style={styles.resultCopy}>
                           <Text style={styles.resultName} numberOfLines={1}>{card.nameIt ?? card.name}</Text>
                           <Text style={styles.resultMeta} numberOfLines={1}>
-                            {[otherName, card.typeLine ?? card.setName].filter(Boolean).join(' · ') || currentGame.label}
+                            {[otherName, game === 'onepiece' ? card.collectorNumber : undefined, card.typeLine ?? card.setName].filter(Boolean).join(' · ') || currentGame.label}
                           </Text>
                         </View>
                         <Text style={[styles.resultArrow, { color: currentGame.color }]}>›</Text>
@@ -448,6 +455,14 @@ export default function AddCardScreen() {
                     );
                   })}
                 </View>
+              )}
+              {hasQuery && results.length > shown && (
+                <Pressable onPress={() => setShown((count) => count + 2 * RESULTS_STEP)} accessibilityRole="button" style={({ pressed }) => [styles.more, pressed && styles.pressed]}>
+                  <Text style={[styles.moreText, { color: currentGame.color }]}>Mostra altre ({results.length - shown})</Text>
+                </Pressable>
+              )}
+              {hasQuery && results.length >= MAX_RESULTS && results.length <= shown && (
+                <Text style={styles.hint}>Troppi risultati: scrivi qualche parola in più del nome.</Text>
               )}
               <Text style={styles.attribution}>Dati e immagini: {provider.label}</Text>
             </View>
@@ -482,13 +497,15 @@ export default function AddCardScreen() {
                 <>
                   <Text style={[styles.fieldLabel, styles.fieldSpacing]}>Set</Text>
                   <Dropdown
-                    value={shownSet?.setName ?? 'Seleziona un set'}
+                    value={shownSet?.setName ? withCode(shownSet.setName, codeOfSet(setMarks, shownSet)) : 'Seleziona un set'}
+                    icon={iconOf(shownSet)}
                     meta={shownSet?.setReleasedAt?.slice(0, 4)}
                     open={openMenu === 'set'}
                     onToggle={() => setOpenMenu(openMenu === 'set' ? null : 'set')}
                     options={setOptions.map(({ key, printing: option }) => ({
                       key,
-                      label: option.setName ?? 'Set sconosciuto',
+                      label: withCode(option.setName ?? 'Set sconosciuto', codeOfSet(setMarks, option)),
+                      icon: iconOf(option),
                       meta: option.setReleasedAt?.slice(0, 4),
                       active: key === (shownSet ? setKeyOf(shownSet) : selectedSetKey),
                       onPress: () => chooseSet(key),
@@ -664,6 +681,8 @@ const styles = StyleSheet.create({
   results: { marginTop: 12, backgroundColor: colors.surface, borderRadius: radius.md, borderWidth: 1, borderColor: colors.border, overflow: 'hidden' },
   result: { flexDirection: 'row', alignItems: 'center', gap: 12, paddingHorizontal: 12, paddingVertical: 10 },
   resultDivider: { borderTopWidth: 1, borderTopColor: colors.border },
+  more: { alignItems: 'center', paddingVertical: 12 },
+  moreText: { fontSize: 14, fontWeight: '700' },
   resultCopy: { flex: 1, minWidth: 0 },
   resultName: { color: colors.text, fontSize: 15, fontWeight: '700' },
   resultMeta: { color: colors.textSecondary, fontSize: 12, marginTop: 3 },

@@ -28,6 +28,9 @@ export function tokenNumberKey(value: unknown): string {
   return numberKey(String(value ?? '').replace(/^\s*T\s*(?=\d)/i, ''));
 }
 
+/** The words of a name whatever their order: "The Dark Emperor Structure Deck" is "Structure Deck: The Dark Emperor" there. */
+const wordKey = (value: unknown) => String(value ?? '').normalize('NFD').replace(/[\u0300-\u036f'’.]/g, '').toLowerCase().split(/[^a-z0-9]+/).filter((word) => word && word !== 'the').sort().join(' ');
+
 /** CardTrader's expansion for a set name from our catalogs, among those of the same game. */
 export function findExpansion<T extends { name?: unknown; code?: unknown }>(expansions: T[], cardSet: string): T | undefined {
   const plain = cardSet.replace(/\sTokens$/i, '');
@@ -39,6 +42,9 @@ export function findExpansion<T extends { name?: unknown; code?: unknown }>(expa
     const exact = expansions.find((item) => normalize(item.name) === name || normalize(item.code) === name);
     if (exact) return exact;
   }
+  const words = wordKey(plain);
+  const reordered = words.includes(' ') ? expansions.find((item) => wordKey(item.name) === words) : undefined;
+  if (reordered) return reordered;
   const setName = normalize(plain);
   if (setName.length < 5) return undefined;
   const distance = (item: T) => Math.abs(normalize(item.name).length - setName.length);

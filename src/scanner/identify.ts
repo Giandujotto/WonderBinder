@@ -3,14 +3,14 @@ import type { GameId } from '../db/cards';
 import { normalizeText } from '../catalog/cache';
 import { onePiecePrintings } from '../catalog/onepiece';
 import { pickOnePieceVersion } from '../catalog/onepieceVersions';
-import { scryfallFuzzyName, scryfallPrinting, scryfallProvider, scryfallSetCodes } from '../catalog/scryfall';
+import { scryfallByNumber, scryfallFuzzyName, scryfallPrinting, scryfallProvider, scryfallSetCodes } from '../catalog/scryfall';
 import type { CatalogCard } from '../catalog/types';
 import { versionsOf } from '../catalog/versions';
 import { ensureYugiohIndex, findYugiohIdsByName, findYugiohPrintByCode, getYugiohIndexCard } from '../catalog/yugiohIndex';
 import type { OcrLine, ScanRead } from './ocr';
 import { NEW_GAMES } from './newGames';
 import { STAR_LIKENESS, starLikeness } from './star';
-import { collectorNumbers, guessName, nameMatches, readMagicExtraKind, readMagicSetLine, readsAsOnePieceSpecial, readsAsToken, readOnePieceCode, readOnePieceRarity, readYugiohCodes } from './codes';
+import { collectorNumbers, guessName, nameMatches, readMagicExtraKind, readMagicOldFrame, readMagicSetLine, readsAsOnePieceSpecial, readsAsToken, readOnePieceCode, readOnePieceRarity, readYugiohCodes } from './codes';
 
 export { guessName } from './codes';
 
@@ -166,6 +166,63 @@ function nameSeen(card: CatalogCard, lines: OcrLine[], name: string) {
   return lines.some((line) => (line.text.match(/\p{L}/gu)?.length ?? 0) >= 5 && nameMatches(card, line.text));
 }
 
+const numberLookups = new Map<string, ReturnType<typeof scryfallByNumber>>();
+function cardsNumbered(number: string, year: number) {
+  const key = `${year}/${number}`;
+  let lookup = numberLookups.get(key);
+  if (!lookup) {
+    lookup = scryfallByNumber(number, year).catch(() => {
+      numberLookups.delete(key);
+      return [];
+    });
+    numberLookups.set(key, lookup);
+  }
+  return lookup;
+}
+
+/**
+ * Old and "retro" frames. Year and number leave a handful of cards in all of Magic: name or artist say
+ * which, and the artist matters most because the old lettering of the names is hard to read. Cards
+ * before 1998 have no number either: name and year give the set.
+ */
+async function identifyOldFrame(lines: OcrLine[], name: string): Promise<ScanResult | null> {
+  const old = readMagicOldFrame(lines);
+  if (!old) return null;
+  const { year, number, artist } = old;
+  if (number && year) {
+    const scored = (await cardsNumbered(number, year)).map((item) => ({
+      card: item.card,
+      named: nameSeen(item.card, lines, name),
+      drawn: Boolean(artist && item.artist && nameMatches({ name: item.artist }, artist)),
+    }));
+    const score = (item: { named: boolean; drawn: boolean }) => (item.named ? 2 : 0) + (item.drawn ? 1 : 0);
+    const most = Math.max(0, ...scored.map(score));
+    const best = scored.filter((item) => score(item) === most);
+    // The same artist can have two cards with that number: without the name there is no telling.
+    if (most >= 2 || (most === 1 && best.length === 1)) {
+      let { card } = best[0];
+      let sure = most === 3;
+      if (!best[0].named && card.setCode) {
+        const italian = await printing(card.setCode, number, 'it');
+        if (italian?.language === 'it' && nameSeen(italian, lines, name)) { card = italian; sure = true; }
+      }
+      const several = best.length > 1;
+      return { kind: 'card', card, via: 'code', language: card.language, confirm: !sure || several, guessed: several, checkVersion: several };
+    }
+  }
+  const byName = name ? await cardNamed(name) : null;
+  if (!byName || !nameMatches(byName, name)) return null;
+  const printings = await scryfallProvider.getPrintings(byName).catch(() => []);
+  const released = (when: number) => printings.filter((item) => Number(item.setReleasedAt?.slice(0, 4)) === when);
+  // Without the year, the number of a card with that name.
+  const inYear = !year ? printings.filter((item) => item.collectorNumber === number) : released(year).length ? released(year) : released(year + 1);
+  if (!inYear.length) return null;
+  const inEnglish = normalizeText(byName.nameEn) === normalizeText(name) || !inYear.some((item) => item.language === 'it' && nameSeen(item, lines, name));
+  const card = inYear.find((item) => item.language === (inEnglish ? 'en' : 'it')) ?? inYear[0];
+  // Still a guess: a modern card whose code was not read yet also shows its year.
+  return { kind: 'card', card, via: 'code', language: card.language, confirm: true, guessed: true, checkVersion: new Set(inYear.map((item) => `${item.setCode}/${item.collectorNumber}`)).size > 1 };
+}
+
 async function identifyMagic(lines: OcrLine[], name: string): Promise<ScanResult> {
   const extra = readMagicExtraKind(lines);
   // Lowest lines first: the code is at the bottom, and the rules text can contain look-alikes.
@@ -204,6 +261,10 @@ async function identifyMagic(lines: OcrLine[], name: string): Promise<ScanResult
     }
     // Without a name match the card must be read the same way twice.
     if (first) return { kind: 'card', card: first, via: 'code', language, foil, confirm: true };
+  }
+  if (extra === null) {
+    const old = await identifyOldFrame(lines, name);
+    if (old) return old;
   }
   // Older cards have no code: fall back to the name, always read twice.
   // A token's name is just its creature type: by name it would match a real card.

@@ -1,4 +1,4 @@
-import { cachedKeep, inBatches, normalizeText } from './cache';
+import { cachedKeep, inBatches, normalizeText, searchWords } from './cache';
 import type { CardData } from './cardData';
 import extraDons from './donCards.json';
 import { onePieceLegality, onePieceRules } from './onepieceRules';
@@ -262,6 +262,8 @@ export const onepieceProvider: CardCatalogProvider = {
   async search(query: string, signal?: AbortSignal): Promise<CatalogCard[]> {
     const wanted = normalizeText(query);
     if (wanted.length < 2) return [];
+    const words = searchWords(query);
+    if (!words.length) return [];
     const catalog = await loadCatalog();
     if (signal?.aborted) return [];
     const don = wanted.match(DON_QUERY);
@@ -273,7 +275,7 @@ export const onepieceProvider: CardCatalogProvider = {
         const first = printings.find((p) => p.finishLabel === 'Normale') ?? printings[0];
         return { ...first, name: first.nameEn ?? first.name };
       })
-      .filter((card) => normalizeText(card.name).includes(wanted) || normalizeText(card.collectorNumber).includes(wanted))
+      .filter((card) => words.every((word) => normalizeText(card.name).includes(word)) || normalizeText(card.collectorNumber).includes(wanted))
       .sort((left, right) => Number(!normalizeText(left.name).startsWith(wanted)) - Number(!normalizeText(right.name).startsWith(wanted)));
     return don ? [...dons, ...cards] : [...cards, ...dons];
   },

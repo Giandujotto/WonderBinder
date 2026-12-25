@@ -23,8 +23,10 @@ export function FilterRow({ label, value, onChange, options, color, hideAll }: {
 }
 
 /** A filter with many values (sets, types): a compact menu instead of a row of chips. */
-export function FilterMenu({ label, value, values, count, open, onToggle, onChange }: {
+export function FilterMenu({ label, value, values, count, look, open, onToggle, onChange }: {
   label: string; value: string; values: string[]; count: (value: string) => number;
+  /** Another text or a symbol for a value, e.g. the code of a set. */
+  look?: (value: string) => { label?: string; icon?: string };
   open: boolean; onToggle: () => void; onChange: (value: string) => void;
 }) {
   if (!values.length) return null;
@@ -32,12 +34,13 @@ export function FilterMenu({ label, value, values, count, open, onToggle, onChan
     <View style={styles.filterRow}>
       <Text style={styles.filterLabel}>{label}</Text>
       <Dropdown
-        value={value === 'all' ? 'Tutti' : value}
+        value={value === 'all' ? 'Tutti' : look?.(value).label ?? value}
+        icon={value === 'all' ? undefined : look?.(value).icon}
         open={open}
         onToggle={onToggle}
         options={[
           { key: 'all', label: 'Tutti', active: value === 'all', onPress: () => onChange('all') },
-          ...values.map((option) => ({ key: option, label: option, meta: String(count(option)), active: option === value, onPress: () => onChange(option) })),
+          ...values.map((option) => ({ key: option, label: option, ...look?.(option), meta: String(count(option)), active: option === value, onPress: () => onChange(option) })),
         ]}
       />
     </View>

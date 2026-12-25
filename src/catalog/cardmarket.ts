@@ -5,6 +5,7 @@ import { loadLorcana } from './lorcana';
 import { loadRiftbound } from './riftbound';
 import { riftProducts, type GuideProduct } from './riftPrices';
 import { englishExpansions, onePieceProducts, PROMO_DONS, printingOf, type MarketProduct } from './onepiecePrices';
+import type { OnePieceMatch } from './onepieceOffers';
 import { scryfallCollection, type ScryfallCard } from './scryfall';
 import { pokemonCardId } from './pokemon';
 import { yugiohPasscode } from './yugioh';
@@ -168,6 +169,21 @@ async function onePiecePrices(cards: BinderCard[], result: Record<number, Market
     const price = match ? guide[match.idProduct]?.[0] ?? null : null;
     if (match && price !== null) result[card.id] = { price, note: match.certain ? undefined : 'versione stimata' };
   }
+}
+
+/** Set and Cardmarket product of each One Piece card, which find it on CardTrader; without the product when the lists are missing. */
+export async function onePieceMatches(cards: BinderCard[]): Promise<Map<number, OnePieceMatch>> {
+  const result = new Map<number, OnePieceMatch>();
+  if (!cards.length) return result;
+  const printings = await allOnePiecePrintings().catch(() => []);
+  const lists = await Promise.all([onePieceListings(), priceGuide(18)]).catch(() => null);
+  const found = lists ? onePieceProducts(printings, lists[0].products, new Map(lists[0].expansions), (id) => lists[1][id]?.[0] ?? null) : undefined;
+  const byId = new Map(printings.map((printing) => [printing.externalId, printing]));
+  for (const card of cards) {
+    const printing = printingOf(card, byId);
+    if (printing) result.set(card.id, { setCode: printing.setCode, ...found?.get(printing.externalId) });
+  }
+  return result;
 }
 
 async function lorcanaPrices(cards: BinderCard[], result: Record<number, MarketPrice>) {

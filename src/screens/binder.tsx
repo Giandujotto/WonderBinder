@@ -7,6 +7,7 @@ import { BinderCard, getGame, listCards, removeCard, removeCards, setCardQuantit
 import Storage from 'expo-sqlite/kv-store';
 import { normalizeText } from '../catalog/cache';
 import { Chip, IconButton, ScanButton, ScreenHeader } from '../components/ui';
+import { useSetMarks, withCode } from '../catalog/setMarks';
 import { EmptyBinder, GridCard, ListCard, type ShownCard } from '../components/binder/BinderCards';
 import { FilterMenu, FilterRow } from '../components/binder/BinderFilters';
 
@@ -200,6 +201,11 @@ export default function BinderScreen() {
     haystack: [card.name, card.nameEn, card.nameIt, card.setName, card.collectorNumber].map(normalizeText).join('\n'),
   }])), [cards]);
   const detailsOf = useCallback((card: BinderCard) => details.get(card.id) ?? { types: [], subtypes: [], haystack: '' }, [details]);
+
+  const setMarks = useSetMarks(game.id);
+  /** Yu-Gi-Oh! set codes, from the numbers of the cards. */
+  const numberCodes = useMemo(() => new Map(game.id === 'yugioh' ? cards.flatMap((card) => (card.setName && card.collectorNumber?.includes('-') ? [[card.setName, card.collectorNumber.split('-')[0]] as const] : [])) : []), [cards, game.id]);
+  const lookOfSet = (name: string) => ({ label: withCode(name, setMarks.get(name)?.code ?? numberCodes.get(name)), icon: setMarks.get(name)?.icon });
 
   const facets = useMemo(() => {
     const counts = { set: new Map<string, number>(), type: new Map<string, number>(), subtype: new Map<string, number>() };
@@ -522,7 +528,7 @@ export default function BinderScreen() {
               <FilterRow label="Rarità" value={rarity} onChange={setRarity} options={facets.rarities.map((v) => ({ value: v, label: v }))} color={game.color} />
               <FilterRow label={COLOR_TITLE[game.id] ?? 'Colore'} value={color} onChange={setColor} options={colorOptions} color={game.color} />
               <FilterMenu
-                label="Set" value={expansion} values={facets.expansions} count={(v) => facets.counts.set.get(v) ?? 0}
+                label="Set" value={expansion} values={facets.expansions} count={(v) => facets.counts.set.get(v) ?? 0} look={lookOfSet}
                 open={openFilter === 'set'} onToggle={() => setOpenFilter(openFilter === 'set' ? null : 'set')}
                 onChange={(v) => { setExpansion(v); setOpenFilter(null); }}
               />
@@ -575,7 +581,7 @@ export default function BinderScreen() {
         ListHeaderComponent={header}
         renderItem={({ item }) => viewMode === 'grid'
           ? <GridCard card={item} deck={inGroup} mark={marks.get(item.id)} game={game} width={tileWidth} price={priceOf(item)} selected={selection.has(item.id)} selecting={selecting} onPress={openCard} onLongPress={toggleSelected} />
-          : <ListCard card={item} deck={inGroup} mark={marks.get(item.id)} game={game} price={priceOf(item)} selected={selection.has(item.id)} selecting={selecting} onPress={openCard} onLongPress={toggleSelected} onQuantity={onQuantity} />}
+          : <ListCard card={item} deck={inGroup} mark={marks.get(item.id)} game={game} set={item.setName ? setMarks.get(item.setName) : undefined} price={priceOf(item)} selected={selection.has(item.id)} selecting={selecting} onPress={openCard} onLongPress={toggleSelected} onQuantity={onQuantity} />}
         ListEmptyComponent={allCards.length === 0 && !activeGroup ? <EmptyBinder game={game} /> : activeGroup && cards.length === 0 ? (
           <View style={styles.noResults}>
             <Text style={type.heading}>{activeSection || groupSections.length ? `«${sectionName}» è vuota` : `${groupLabel(activeGroup)} è vuota`}</Text>

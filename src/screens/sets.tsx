@@ -1,3 +1,5 @@
+import { useSetMarks, withCode } from '../catalog/setMarks';
+import { SetSymbol } from '../components/SetSymbol';
 import { useCallback, useState } from 'react';
 import { useFocusEffect, useLocalSearchParams } from 'expo-router';
 import { useSQLiteContext } from 'expo-sqlite';
@@ -23,6 +25,7 @@ export default function SetsScreen() {
     listCards(db, game.id).then((cards) => loadSetProgress(db, game.id, cards)).then(setSets).catch(() => setFailed(true));
   }, [db, game.id]);
   useFocusEffect(load);
+  const setMarks = useSetMarks(game.id);
 
   const toggle = (set: SetProgress) => {
     if (open?.key === set.key) { setOpen(null); return; }
@@ -40,7 +43,8 @@ export default function SetsScreen() {
     return (
       <Pressable key={set.key} onPress={() => toggle(set)} disabled={!set.total} style={({ pressed }) => [styles.set, open?.key === set.key && { borderColor: game.color }, pressed && styles.pressed]} accessibilityRole="button">
         <View style={styles.setTop}>
-          <Text style={styles.setName} numberOfLines={2}>{set.name}</Text>
+          <SetSymbol uri={setMarks.get(set.name)?.icon} size={20} color={colors.text} />
+          <Text style={styles.setName} numberOfLines={2}>{withCode(set.name, setMarks.get(set.name)?.code ?? (game.id === 'yugioh' || game.id === 'onepiece' ? set.key : undefined))}</Text>
           <Text style={[styles.setCount, { color: share >= 1 ? colors.success : game.color }]}>{set.total ? `${set.owned.size}/${set.total}` : set.extras}</Text>
         </View>
         {set.total > 0 && <View style={styles.track}><View style={{ width: `${Math.min(100, share * 100)}%`, height: 6, borderRadius: 3, backgroundColor: share >= 1 ? colors.success : game.color }} /></View>}

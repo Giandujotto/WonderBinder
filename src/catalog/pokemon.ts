@@ -1,4 +1,4 @@
-import { cached, cachedKeep, inBatches, normalizeText, rankByName, readCached, writeCached } from './cache';
+import { cached, cachedKeep, inBatches, normalizeText, rankByName, readCached, writeCached, MAX_RESULTS } from './cache';
 import { identityFor, type CardData } from './cardData';
 import { POKEMON_SETS, type PokemonSet } from './pokemonSets';
 import type { CardCatalogProvider, CatalogCard } from './types';
@@ -60,7 +60,7 @@ function getSets(lang: Lang, signal?: AbortSignal) {
 }
 
 /** TCGdex pages its results: ask for enough to cover popular Pokémon (Pikachu has 150+ printings). */
-async function searchByName(lang: Lang, name: string, signal?: AbortSignal, limit = 250) {
+async function searchByName(lang: Lang, name: string, signal?: AbortSignal, limit = 1000) {
   const params = new URLSearchParams({ name, 'pagination:itemsPerPage': String(limit) });
   return ((await requestJson<CardBrief[]>(`/${lang}/cards?${params.toString()}`, signal)) ?? []).filter((card) => !isPocket(card.id));
 }
@@ -107,19 +107,23 @@ export type PokemonLanguage = 'it' | 'en' | 'fr' | 'de' | 'es' | 'pt';
 /** Every set with its printed code: the table in the app, plus the sets released after it. */
 export async function pokemonSets(): Promise<PokemonSet[]> {
   const known = new Set(POKEMON_SETS.map((set) => set.id));
+  let partial: PokemonSet[] = [];
   const recent = await cachedKeep('tcgdex:recent-sets:v1', async () => {
     const all = (await requestJson<SetBrief[]>('/en/sets')) ?? [];
     const sets: PokemonSet[] = [];
+    let failed = false;
     await inBatches(all.filter((set) => !known.has(set.id) && !isPocket(set.id)), 3, async ({ id }) => {
-      const set = await requestJson<SetBrief & { releaseDate?: string; abbreviation?: { official?: string }; cards?: CardBrief[] }>(`/en/sets/${encodeURIComponent(id)}`);
+      const set = await requestJson<SetBrief & { releaseDate?: string; abbreviation?: { official?: string }; cards?: CardBrief[] }>(`/en/sets/${encodeURIComponent(id)}`).catch(() => { failed = true; return null; });
       if (!set) return;
       sets.push({
         id, name: set.name, code: set.abbreviation?.official?.split(':')[0] ?? '', official: set.cardCount?.official ?? 0, released: set.releaseDate ?? '',
         prefixes: [...new Set((set.cards ?? []).map((card) => card.localId.match(/^([A-Z]{1,4})\d+$/)?.[1]).filter((value): value is string => Boolean(value)))],
       });
     });
+    // Not kept for a week when a set is missing: used now, asked again next time.
+    if (failed) { partial = sets; throw new Error('TCGdex non disponibile'); }
     return sets;
-  }, WEEK).catch(() => []);
+  }, WEEK).catch(() => partial);
   return [...POKEMON_SETS, ...recent];
 }
 
@@ -214,7 +218,7 @@ export const pokemonProvider: CardCatalogProvider = {
   searchHint: 'Nome in italiano o inglese, es. Pikachu o Caos Gravitazionale',
   search(query, signal) {
     const trimmed = query.trim();
-    return cached(`tcgdex:search:v4:${normalizeText(trimmed)}`, async () => {
+    return cached(`tcgdex:search:v5:${normalizeText(trimmed)}`, async () => {
       const [maps, italian, english] = await Promise.all([
         setMaps(signal),
         searchByName('it', trimmed, signal),
@@ -234,7 +238,7 @@ export const pokemonProvider: CardCatalogProvider = {
         // A card without a picture is better than no card.
         else if (!existing || card.image) byName.set(key, toCatalogCard(card, 'en', maps.en));
       }
-      return rankByName([...byName.values()], trimmed).slice(0, 20);
+      return rankByName([...byName.values()], trimmed).slice(0, MAX_RESULTS);
     });
   },
   getPrintings(card, signal) {

@@ -1,4 +1,4 @@
-import { isDonName } from './onepieceVersions';
+import { isAlternateLabel, isDonName } from './onepieceVersions';
 import type { CatalogPrinting } from './types';
 
 /** A product of Cardmarket's public list: [product number, name, expansion number]. */
@@ -91,6 +91,10 @@ function matchVersions(cards: CatalogPrinting[], products: number[], priceOf: (i
   const pairs = pairByPrice(worth, prices);
   const certain = pairs.length === cards.length && cards.length === products.length && known.length === cards.length && priced.length === products.length && apart(worth) && apart(prices);
   for (const [i, j] of pairs) result.set(known[i].externalId, { idProduct: priced[j], certain });
+  // For cards worth cents the ratio says little: the ordinary card is the cheapest product of its set.
+  if (!isAlternateLabel(known[0].finishLabel) && !pairs.some(([i, j]) => i === 0 || j === 0)) {
+    result.set(known[0].externalId, { idProduct: priced[0], certain: false });
+  }
 }
 
 const words = (value: string) => value.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().split(/[^a-z0-9]+/).filter((word) => word.length > 2);
@@ -134,7 +138,10 @@ export function onePieceProducts(printings: CatalogPrinting[], singles: MarketPr
   }
   const result = new Map<string, MarketMatch>();
   const groups = new Map<string, CatalogPrinting[]>();
+  // The plain DON!! of the decks: Cardmarket has a few alike, the cheapest is the common one.
+  const plainDon = (dons.get(PROMO_DONS) ?? []).filter(([id, name]) => !donTag(name) && priceOf(id)).map(([id]) => id).sort((a, b) => priceOf(a)! - priceOf(b)!)[0];
   for (const printing of printings) {
+    if (plainDon && printing.name === 'DON!!' && printing.setId === 'promo') { result.set(printing.externalId, { idProduct: plainDon, certain: false }); continue; }
     const expansion = printing.setId === 'promo' ? undefined : expansions.get(setKey(printing.setCode));
     if (expansion === undefined) continue;
     // Double packs are sold with the set but listed among the promos.

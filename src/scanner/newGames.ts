@@ -42,7 +42,7 @@ async function identifyPokemon(lines: OcrLine[], name: string): Promise<ScanResu
   let unnamed: ScanResult | null = null;
   for (const code of codes.slice(0, 3)) {
     const language = OWN_LANGUAGES.includes(code.language ?? '') ? code.language as PokemonLanguage : undefined;
-    const candidates = pokemonSetsFor(code, sets).slice(0, 14);
+    const candidates = pokemonSetsFor(code, sets).slice(0, 20);
     const found = (await Promise.all(candidates.map(async (set) => {
       const match = await pokemonInSet(set, code.number, language).catch(() => null);
       return match && { ...match, set, named: nameWritten(match.names.flatMap((item) => [item, pokemonBaseName(item)]), lines) };

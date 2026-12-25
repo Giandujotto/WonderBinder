@@ -139,6 +139,12 @@ export function normalizeText(value: string | undefined | null): string {
 }
 
 /** Puts names that start with the query first, then shorter names. */
+/** The words of a search, whatever the punctuation: "blue eyes" finds "Blue-Eyes", "monkey d luffy" "Monkey.D.Luffy". */
+export const searchWords = (query: string) => normalizeText(query).split(/[^\p{L}\p{N}]+/u).filter(Boolean);
+
+/** Results a search returns at most; the screen shows them a few at a time. */
+export const MAX_RESULTS = 200;
+
 export function rankByName<T extends { name: string; nameEn?: string }>(items: T[], query: string): T[] {
   const q = normalizeText(query);
   const score = (item: T) => {

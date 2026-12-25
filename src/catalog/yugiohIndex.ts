@@ -1,6 +1,6 @@
 import type { SQLiteDatabase } from 'expo-sqlite';
 import { lookAlikeKey, matchYugiohSet, matchYugiohTail, type YugiohCode } from '../scanner/codes';
-import { normalizeText } from './cache';
+import { normalizeText, MAX_RESULTS, searchWords } from './cache';
 import type { CatalogCard } from './types';
 import { YGO_INDEX_MAX_AGE, YGO_INDEX_URL } from './config';
 
@@ -194,15 +194,16 @@ export async function ensureYugiohIndex(db: SQLiteDatabase): Promise<boolean> {
   }
 }
 
-export async function searchYugiohIndex(db: SQLiteDatabase, query: string, limit = 20): Promise<YugiohIndexCard[]> {
+export async function searchYugiohIndex(db: SQLiteDatabase, query: string, limit = MAX_RESULTS): Promise<YugiohIndexCard[]> {
   const q = normalizeText(query).replace(/[%_]/g, '');
-  if (!q) return [];
+  const words = searchWords(q);
+  if (!words.length) return [];
   const rows = await db.getAllAsync<{ id: string; name_en: string; name_it: string | null; type_line: string | null }>(
     `SELECT id, name_en, name_it, type_line FROM ygo_cards
-     WHERE search LIKE ?
+     WHERE ${words.map(() => 'search LIKE ?').join(' AND ')}
      ORDER BY CASE WHEN search LIKE ? OR search LIKE ? THEN 0 ELSE 1 END, length(name_en)
      LIMIT ?`,
-    `%${q}%`,
+    ...words.map((word) => `%${word}%`),
     `${q}%`,
     `%\n${q}%`,
     limit,

@@ -1,4 +1,4 @@
-import { cached, normalizeText, rankByName } from './cache';
+import { cached, cachedKeep, normalizeText, rankByName, MAX_RESULTS } from './cache';
 import { scryfallFetch } from './scryfallQueue';
 import type { CardCatalogProvider, CatalogCard, CatalogPrinting } from './types';
 import { englishTokenQuery, italianTokenName } from './tokenNames';
@@ -20,6 +20,7 @@ type ScryfallCard = {
   set?: string;
   released_at?: string;
   collector_number?: string;
+  artist?: string;
   image_uris?: ScryfallImages;
   card_faces?: (ScryfallFace & { image_uris?: ScryfallImages })[];
   cmc?: number;
@@ -42,7 +43,7 @@ type ScryfallCard = {
 
 export type { ScryfallCard };
 
-type SearchPage = { data?: ScryfallCard[]; has_more?: boolean; next_page?: string };
+type SearchPage = { data?: ScryfallCard[]; total_cards?: number; has_more?: boolean; next_page?: string };
 
 const RARITIES: Record<string, string> = {
   common: 'Comune',
@@ -136,6 +137,26 @@ export async function scryfallPrinting(setCode: string, number: string, lang?: s
   return null;
 }
 
+/**
+ * Cards with a number printed in a year, for the frames without a set code at the bottom (until 2014, and
+ * the "retro" ones of today): they say only copyright year, number and artist. The copyright can be of
+ * the year before the release.
+ */
+export async function scryfallByNumber(number: string, year: number): Promise<{ card: CatalogCard; artist?: string }[]> {
+  const page = await requestJson(searchUrl(`cn:${number} (year=${year} or year=${year + 1}) (frame:1993 or frame:1997 or frame:2003)`, 'prints'));
+  return (page?.data ?? []).filter((card) => card.collector_number === number).map((card) => ({ card: mapCard(card), artist: card.artist }));
+}
+
+export type ScryfallSetMark = { code: string; name: string; icon: string };
+/** Code and symbol of every set. */
+export function scryfallSetMarks(): Promise<ScryfallSetMark[]> {
+  return cachedKeep('scryfall:setMarks:v1', async () => {
+    const page = (await requestJson(`${API_ROOT}/sets`)) as unknown as { data?: { code: string; name: string; icon_svg_uri: string }[] } | null;
+    if (!page?.data?.length) throw new Error('Scryfall non disponibile.');
+    return page.data.map((set) => ({ code: set.code.toUpperCase(), name: set.name, icon: set.icon_svg_uri }));
+  }, 7 * 24 * 60 * 60 * 1000);
+}
+
 /** Every Scryfall set code (upper case), to check a set code read by the scanner. Kept a week. */
 export function scryfallSetCodes(): Promise<string[]> {
   return cached('scryfall:sets:v1', async () => {
@@ -161,7 +182,7 @@ export const scryfallProvider: CardCatalogProvider = {
   search(query, signal, options) {
     const trimmed = query.trim();
     const extras = options?.extras === true;
-    return cached(`scryfall:search:v5:${extras ? 'extras:' : ''}${normalizeText(trimmed)}`, async () => {
+    return cached(`scryfall:search:v6:${extras ? 'extras:' : ''}${normalizeText(trimmed)}`, async () => {
       const include = extras ? ' include:extras' : '';
       // Italian token names ("Tesoro", "Guerriero Elfo") become the English ones Scryfall knows.
       const translated = extras ? englishTokenQuery(trimmed) : null;
@@ -181,9 +202,13 @@ export const scryfallProvider: CardCatalogProvider = {
           related = await requestJson(searchUrl(`(${byName}) (layout:art_series or t:token or t:emblem) include:extras`, 'cards'), signal).catch(() => null);
         }
       }
+      // More than one page: the card with exactly this name may be on another one.
+      const exact = (page: SearchPage | null, lang: string) => (page?.has_more
+        ? requestJson(searchUrl(`${lang}!"${trimmed.replace(/"/g, '')}"${include}`, 'cards'), signal).catch(() => null) : null);
+      const [exactIt, exactEn] = await Promise.all([exact(italian, 'lang:it '), exact(english, '')]);
       const italianByEnglish = new Map((italian?.data ?? []).map((card) => [card.name, card.printed_name ?? card.name]));
       const byOracle = new Map<string, CatalogCard>();
-      for (const card of [...(italian?.data ?? []), ...(tokens?.data ?? []), ...(english?.data ?? []), ...(related?.data ?? [])]) {
+      for (const card of [...(exactIt?.data ?? []), ...(exactEn?.data ?? []), ...(italian?.data ?? []), ...(tokens?.data ?? []), ...(english?.data ?? []), ...(related?.data ?? [])]) {
         const mapped = mapCard(card);
         if (card.layout === 'art_series') {
           // "Lightning Bolt // Lightning Bolt" is the art card of Fulmine: named so, it sits next to the card.
@@ -206,7 +231,7 @@ export const scryfallProvider: CardCatalogProvider = {
         const at = ordered.findIndex((other) => other.nameEn === base);
         ordered.splice(at >= 0 ? at + 1 : ordered.length, 0, card);
       }
-      return ordered.slice(0, 20);
+      return ordered.slice(0, MAX_RESULTS);
     });
   },
   async getPrintings(card, signal) {
@@ -214,14 +239,14 @@ export const scryfallProvider: CardCatalogProvider = {
     const oracleId = card.printsSearchUrl
       ?? ((await requestJson(`${API_ROOT}/cards/${encodeURIComponent(card.externalId)}`, signal).catch(() => null)) as ScryfallCard | null)?.oracle_id;
     if (!oracleId) return [card];
-    return cached(`scryfall:prints:v2:${oracleId}`, async () => {
-      const printings: CatalogPrinting[] = [];
-      let url: string | undefined = searchUrl(`oracleid:${oracleId} (lang:it or lang:en)`, 'prints');
-      while (url && printings.length < 400) {
-        const page: SearchPage | null = await requestJson(url, signal);
-        printings.push(...(page?.data ?? []).map(mapCard));
-        url = page?.has_more ? page.next_page : undefined;
-      }
+    return cached(`scryfall:prints:v3:${oracleId}`, async () => {
+      // Basic lands have over 1200 printings: the other pages are asked together, not one after the other.
+      const url = searchUrl(`oracleid:${oracleId} (lang:it or lang:en)`, 'prints');
+      const first = await requestJson(url, signal);
+      const size = first?.data?.length ?? 0;
+      const pages = first?.has_more && size ? Math.ceil((first.total_cards ?? 0) / size) : 1;
+      const others = await Promise.all(Array.from({ length: pages - 1 }, (_, index) => requestJson(`${url}&page=${index + 2}`, signal)));
+      const printings: CatalogPrinting[] = [first, ...others].flatMap((page) => (page?.data ?? []).map(mapCard));
       const nameIt = printings.find((printing) => printing.nameIt)?.nameIt ?? card.nameIt;
       return (printings.length ? printings : [card]).map((printing) => ({ ...printing, nameIt: printing.nameIt ?? nameIt }));
     });

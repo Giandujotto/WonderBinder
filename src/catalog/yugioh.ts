@@ -1,5 +1,5 @@
 import type { SQLiteDatabase } from 'expo-sqlite';
-import { cached, normalizeText, rankByName } from './cache';
+import { cached, normalizeText, rankByName, MAX_RESULTS } from './cache';
 import type { CardCatalogProvider, CatalogCard, CatalogPrinting } from './types';
 import { ensureYugiohIndex, getYugiohIndexPrints, searchYugiohIndex } from './yugiohIndex';
 
@@ -78,7 +78,7 @@ export function createYugiohProvider(db: SQLiteDatabase): CardCatalogProvider {
           ...images(row.id),
         }));
       }
-      return cached(`ygoprodeck:search:${normalizeText(trimmed)}`, async () => rankByName(await liveCards(trimmed, signal), trimmed).slice(0, 20));
+      return cached(`ygoprodeck:search:v2:${normalizeText(trimmed)}`, async () => rankByName(await liveCards(trimmed, signal), trimmed).slice(0, MAX_RESULTS));
     },
     async getPrintings(card) {
       // A scanned card arrives with a printing id ("passcode:set number:rarity").

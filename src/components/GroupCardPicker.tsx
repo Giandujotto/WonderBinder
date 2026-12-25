@@ -1,3 +1,5 @@
+import { useSetMarks } from '../catalog/setMarks';
+import { SetLine } from './SetSymbol';
 import { useMemo, useState } from 'react';
 import { FlatList, Modal, Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
@@ -23,6 +25,7 @@ export function GroupCardPicker({ visible, game, title, deck, cards, current, on
   /** Every card whose copies changed, 0 to take it out. */
   onConfirm: (changes: { id: number; quantity: number }[]) => void;
 }) {
+  const setMarks = useSetMarks(game.id);
   const [chosen, setChosen] = useState<Map<number, number>>(() => new Map(current));
   const [query, setQuery] = useState('');
   const [onlyChosen, setOnlyChosen] = useState(false);
@@ -97,9 +100,7 @@ export function GroupCardPicker({ visible, game, title, deck, cards, current, on
                 <CardArt uri={card.imageUri} game={game} width={44} />
                 <View style={styles.copy}>
                   <Text style={styles.name} numberOfLines={1}>{card.name}</Text>
-                  <Text style={styles.meta} numberOfLines={1}>
-                    {[card.setName, card.collectorNumber, card.language?.toUpperCase(), card.foil ? 'Foil' : null].filter(Boolean).join(' · ')}
-                  </Text>
+                  <SetLine name={card.setName} mark={setMarks.get(card.setName ?? '')} number={card.collectorNumber} rest={[card.language?.toUpperCase(), card.foil ? 'Foil' : null]} style={styles.meta} />
                   <Text style={styles.meta}>Possiedi {card.quantity}</Text>
                 </View>
                 <View style={styles.stepper}>

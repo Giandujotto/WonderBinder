@@ -17,7 +17,7 @@ import { clearScannedCards, moveCopy, peekScannedCards, readRank, setScannedCard
 import { colors, radius } from '../src/theme';
 
 const SCAN_HINTS = {
-  magic: 'Leggo il codice in basso a sinistra (numero e “DMU • IT”): da lì ristampa e lingua.',
+  magic: 'Leggo il codice in basso (“DMU • IT” e numero). Sulle carte retro: anno, numero e illustratore.',
   yugioh: 'Leggo il codice del set sotto l’illustrazione, es. MAMS-IT040.',
   onepiece: 'Leggo il codice in basso a destra, es. OP01-024, e la stellina ★ delle arti alternative.',
   pokemon: 'Leggo set e numero in basso, es. SVI IT 025/198, e il nome in alto: inquadra la carta intera.',

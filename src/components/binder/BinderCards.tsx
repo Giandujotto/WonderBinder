@@ -3,6 +3,8 @@ import { router } from 'expo-router';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
 import type { BinderCard, Game } from '../../db/cards';
 import type { ShownPrice } from '../../screens/binderPrices';
+import type { SetMark } from '../../catalog/setMarks';
+import { SetLine } from '../SetSymbol';
 import { CardArt } from '../ui';
 import { colors, radius, type } from '../../theme';
 
@@ -29,6 +31,8 @@ type CardProps = {
   /** "BANDITA", "LIM. 1"… in a deck with a format. */
   mark?: { label: string; severe: boolean } | null;
   game: Game;
+  /** Code and symbol of the card's set. */
+  set?: SetMark;
   price: ShownPrice | undefined;
   selected: boolean;
   selecting: boolean;
@@ -62,7 +66,7 @@ export const GridCard = memo(function GridCard({ card, deck, mark, game, width, 
   );
 });
 
-export const ListCard = memo(function ListCard({ card, deck, mark, game, price, selected, selecting, onPress, onLongPress, onQuantity }: CardProps & { onQuantity: (card: ShownCard, delta: number) => void }) {
+export const ListCard = memo(function ListCard({ card, deck, mark, game, set, price, selected, selecting, onPress, onLongPress, onQuantity }: CardProps & { onQuantity: (card: ShownCard, delta: number) => void }) {
   const priceLabel = priceText(price);
   const altName = card.nameEn && card.nameEn !== card.name ? card.nameEn : null;
   return (
@@ -72,9 +76,7 @@ export const ListCard = memo(function ListCard({ card, deck, mark, game, price, 
       <View style={styles.listCopy}>
         <Text style={styles.listName} numberOfLines={1}>{card.name}</Text>
         {altName ? <Text style={styles.listAlt} numberOfLines={1}>{altName}</Text> : null}
-        <Text style={styles.listMeta} numberOfLines={1}>
-          {[card.setName ?? 'Set non indicato', card.collectorNumber, card.language?.toUpperCase()].filter(Boolean).join(' · ')}
-        </Text>
+        <SetLine name={card.setName} mark={set} number={card.collectorNumber} rest={[card.language?.toUpperCase()]} style={styles.listMeta} />
         <Text style={styles.listMeta} numberOfLines={1}>{[card.rarity, card.condition, card.foil ? 'Foil' : null].filter(Boolean).join(' · ')}</Text>
         {mark && <Text style={[styles.listMeta, { color: mark.severe ? colors.danger : '#F0CE7F', fontWeight: '800' }]}>{mark.label}</Text>}
         {deck && (

@@ -12,6 +12,8 @@ import { catalogFields, catalogImage } from '../src/catalog/save';
 import type { CatalogPrinting } from '../src/catalog/types';
 import { CardArt, Chip, ScanButton, ScreenHeader, SectionLabel } from '../src/components/ui';
 import { Dropdown } from '../src/components/Dropdown';
+import { SetSymbol } from '../src/components/SetSymbol';
+import { codeBeside, codeOfSet, useSetMarks, withCode, type SetMarks } from '../src/catalog/setMarks';
 import { clearScannedCards, peekScannedCards, setScannedCards, type ScannedCard } from '../src/scanner/session';
 import { colors, radius, type } from '../src/theme';
 
@@ -33,9 +35,9 @@ const setKeyOf = (printing: CatalogPrinting) => printing.setId ?? printing.setCo
 const numberOf = (printing: CatalogPrinting) => printing.collectorNumberLabel ?? printing.collectorNumber ?? '';
 
 /** "Kamigawa: Neon Dynasty (NEO)", the code only when the number does not already carry it. */
-const setLine = (printing: CatalogPrinting) => {
-  const code = printing.setCode && !numberOf(printing).toUpperCase().startsWith(printing.setCode.toUpperCase()) ? ` (${printing.setCode.toUpperCase()})` : '';
-  return printing.setName ? `${printing.setName}${code}` : printing.setCode ?? 'Set sconosciuto';
+const setLine = (printing: CatalogPrinting, marks: SetMarks) => {
+  const code = codeBeside(codeOfSet(marks, printing), numberOf(printing));
+  return printing.setName ? withCode(printing.setName, code) : printing.setCode ?? 'Set sconosciuto';
 };
 
 /** What tells this version from the others: number, language, rarity, variant or promo. */
@@ -103,6 +105,8 @@ export default function ScanReviewScreen() {
   }, [expanded, open?.printings, provider]);
 
   /** Promo sets ("PNEO") are chosen from the promo row of their main set, not listed as sets. */
+  const setMarks = useSetMarks(game);
+  const iconOf = (option: CatalogPrinting) => setMarks.get(option.setName ?? '')?.icon;
   const foldedSets = useMemo(() => foldedPromoSets(open?.printings ?? []), [open?.printings]);
   const setOptions = useMemo(() => {
     const options = new Map<string, CatalogPrinting>();
@@ -230,7 +234,10 @@ export default function ScanReviewScreen() {
                     <CardArt uri={item.printing.thumbnailUrl ?? item.printing.imageUrl} game={currentGame} width={76} />
                     <View style={styles.itemCopy}>
                       <Text style={styles.itemName}>{item.printing.nameIt ?? item.printing.name}</Text>
-                      <Text style={styles.itemSet}>{setLine(item.printing)}</Text>
+                      <View style={styles.setRow}>
+                        <SetSymbol uri={iconOf(item.printing)} />
+                        <Text style={[styles.itemSet, styles.setText]}>{setLine(item.printing, setMarks)}</Text>
+                      </View>
                       <Text style={styles.itemMeta}>{versionLine(item.printing, item.language)}</Text>
                       {item.via === 'name' && <Text style={styles.unsure}>{game === 'yugioh' ? 'Letta dal nome: tocca e scegli set e rarità' : 'Letta dal nome: tocca e scegli il set giusto'}</Text>}
                       {item.via === 'code' && item.checkVersion && <Text style={[styles.check, { color: currentGame.color }]}>{CHECK_VERSION_TEXT[game]}</Text>}
@@ -256,13 +263,15 @@ export default function ScanReviewScreen() {
                         <>
                           <Text style={styles.fieldLabel}>Set</Text>
                           <Dropdown
-                            value={shownSet.setName ?? 'Set sconosciuto'}
+                            value={withCode(shownSet.setName ?? 'Set sconosciuto', codeOfSet(setMarks, shownSet))}
+                            icon={iconOf(shownSet)}
                             meta={shownSet.setReleasedAt?.slice(0, 4)}
                             open={openMenu === 'set'}
                             onToggle={() => setOpenMenu(openMenu === 'set' ? null : 'set')}
                             options={setOptions.map(([key, option]) => ({
                               key,
-                              label: option.setName ?? 'Set sconosciuto',
+                              label: withCode(option.setName ?? 'Set sconosciuto', codeOfSet(setMarks, option)),
+                              icon: iconOf(option),
                               meta: option.setReleasedAt?.slice(0, 4),
                               active: key === setKeyOf(shownSet),
                               onPress: () => {
@@ -390,6 +399,8 @@ const styles = StyleSheet.create({
   item: { backgroundColor: colors.surface, borderRadius: radius.md, borderWidth: 1, borderColor: colors.border, padding: 10 },
   itemTop: { flexDirection: 'row', alignItems: 'flex-start', gap: 12 },
   itemBottom: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginTop: 4 },
+  setRow: { flexDirection: 'row', alignItems: 'center', gap: 6 },
+  setText: { flex: 1 },
   itemSet: { color: colors.textSecondary, fontSize: 13, fontWeight: '600' },
   check: { fontSize: 12, fontWeight: '700' },
   itemCopy: { flex: 1, minWidth: 0, gap: 2 },

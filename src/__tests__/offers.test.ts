@@ -76,6 +76,20 @@ describe('findExpansion', () => {
   });
 });
 
+describe('findExpansion with the words in another order', () => {
+  const decks = ['Structure Deck: Emperor of Darkness', 'Structure Deck: Realm of the Sea Emperor', 'Structure Deck: The Dark Emperor', "Structure Deck: Dinosmasher's Fury", 'Structure Deck: Cyberse Link', 'Structure Deck: Cyberse Link OCG', 'Structure Deck: Yugi Muto', 'Structure Deck: Yugi Muto (Reprint)'].map((name) => ({ name }));
+  it.each([
+    ['The Dark Emperor Structure Deck', 'Structure Deck: The Dark Emperor'],
+    ['Emperor of Darkness Structure Deck', 'Structure Deck: Emperor of Darkness'],
+    ['Realm of the Sea Emperor Structure Deck', 'Structure Deck: Realm of the Sea Emperor'],
+    ["Dinosmasher's Fury Structure Deck", "Structure Deck: Dinosmasher's Fury"],
+    ['Structure Deck: Cyberse Link', 'Structure Deck: Cyberse Link'],
+    ['Structure Deck: Yugi Muto', 'Structure Deck: Yugi Muto'],
+  ])('finds %s', (ours, theirs) => {
+    expect(findExpansion(decks, ours)?.name).toBe(theirs);
+  });
+});
+
 describe('numberKey', () => {
   it('treats language variants and printed totals as the same number', () => {
     expect(numberKey('MAMS-IT040')).toBe(numberKey('MAMS-EN040'));
