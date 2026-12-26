@@ -13,9 +13,6 @@ export type { PriceMatch } from './offers';
 const HOUR = 60 * 60 * 1000;
 /** CardTrader renews the offers it gives us about once a day: asking more often returns the same ones. */
 const PRICE_TTL = 24 * HOUR;
-/** Without offers it is asked again sooner. */
-const NO_OFFER_TTL = 6 * HOUR;
-/** An older price is still shown, for up to a week, while the new one arrives. */
 
 const CARDTRADER_TOKEN_KEY = 'cardtrader_bearer_token';
 const CARDTRADER_API_BASE = 'https://api.cardtrader.com/api/v2';
@@ -123,7 +120,8 @@ const IMAGE_TTL = 30 * 24 * HOUR;
 /** The printing decides the picture: card and artwork (in the id), set number and rarity. */
 const imageCacheKey = (card: BinderCard) => `cardtrader:image:v2:${card.externalId ?? ''}:${card.setName ?? ''}:${card.collectorNumber ?? ''}:${card.rarity ?? ''}`;
 
-const PRICE_KEEP = 7 * 24 * HOUR;
+/** An older price is still shown, for up to a month, while the new one arrives. */
+const PRICE_KEEP = 30 * 24 * HOUR;
 type StoredPrice = { match: PriceMatch | null; at: number };
 
 /** Everything the closest offer depends on: a change to the copy asks CardTrader again. */
@@ -340,7 +338,7 @@ export async function getCardTraderPrices(
     const image = card.game === 'yugioh' && card.externalId ? await readCached<string | null>(imageCacheKey(card)) : null;
     if (image?.data) images[card.id] = image.data;
     if (hit) result[card.id] = hit.match;
-    const fresh = hit && Date.now() - hit.at < (hit.match ? PRICE_TTL : NO_OFFER_TTL);
+    const fresh = hit && Date.now() - hit.at < PRICE_TTL;
     if (!fresh || (card.game === 'yugioh' && card.externalId && !image)) missing.push(card);
   }));
   tell(true);
@@ -433,7 +431,7 @@ export async function getCardTraderPrices(
         else if (weak?.expansionId === expansionId) wanted.push({ card: search.card, blueprints: weak.blueprints, sure: false });
         else if (weak) next.push({ card: search.card, expansions: [], weak });
         else {
-          // Not on CardTrader, as far as we know: asked again after a few hours.
+          // Not on CardTrader, as far as we know: asked again after a day.
           result[search.card.id] = null;
           await writeCached<StoredPrice>(priceCacheKey(search.card), { match: null, at: Date.now() }, PRICE_KEEP);
         }

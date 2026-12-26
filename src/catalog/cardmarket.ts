@@ -54,7 +54,7 @@ async function magicPrices(cards: BinderCard[], result: Record<number, MarketPri
       };
     }
     return map;
-  }, 12 * HOUR);
+  }, 24 * HOUR);
   for (const card of cards) {
     const found = card.externalId ? byId[card.externalId] : undefined;
     if (!found) continue;
@@ -83,7 +83,7 @@ async function pokemonPrices(cards: BinderCard[], result: Record<number, MarketP
       const found = (await response.json()) as TcgdexCard;
       const prices = found.pricing ?? found.variants_detailed?.find((variant) => variant.pricing?.cardmarket)?.pricing;
       return prices?.cardmarket ? { cardmarket: prices.cardmarket, holoOnly: found.variants?.normal === false } : null;
-    }, 12 * HOUR);
+    }, 24 * HOUR);
     const market = pricing?.cardmarket;
     if (!market) return;
     const normal = toNumber(market.trend) ?? toNumber(market.avg);
@@ -110,7 +110,7 @@ async function yugiohPrices(cards: BinderCard[], result: Record<number, MarketPr
       if (!response.ok) throw new Error(`YGOPRODeck ${response.status}`);
       const data = ((await response.json()) as { data?: { id: number; card_prices?: { cardmarket_price?: string }[] }[] }).data ?? [];
       return Object.fromEntries(data.map((card) => [String(card.id), toNumber(card.card_prices?.[0]?.cardmarket_price)]));
-    }, 12 * HOUR).catch(() => ({})));
+    }, 24 * HOUR).catch(() => ({})));
   }
   for (const card of cards) {
     const price = card.externalId ? prices[yugiohPasscode(card.externalId)] ?? null : null;
@@ -131,7 +131,7 @@ function priceGuide(gameNumber: number): Promise<Guide> {
     if (!response.ok) throw new Error(`Listino Cardmarket non disponibile (${response.status}).`);
     const rows = ((await response.json()) as { priceGuides?: GuideRow[] }).priceGuides ?? [];
     return Object.fromEntries(rows.map((row) => [row.idProduct, [toNumber(row.trend) ?? toNumber(row.avg), toNumber(row['trend-foil']) ?? toNumber(row['avg-foil'])]]));
-  }, 12 * HOUR);
+  }, 24 * HOUR);
 }
 
 function fromGuide(card: BinderCard, prices: [number | null, number | null] | undefined): MarketPrice {

@@ -1,9 +1,11 @@
 import type { SQLiteDatabase } from 'expo-sqlite';
+import type { PriceSource } from '../catalog/collectionPrices';
 import type { GameId } from './cards';
 
 /**
  * Prices over time, so the value of the collection can be followed. A price is written only when it
- * changes, and the value of each day is kept apart: it also counts cards added and removed.
+ * changes, and the value of each day is kept apart: it also counts cards added and removed. Each one
+ * remembers its source: prices of two sources are never compared, or changing source would look like a jump.
  */
 export async function initializeHistoryTables(db: SQLiteDatabase) {
   await db.execAsync(`
@@ -11,6 +13,7 @@ export async function initializeHistoryTables(db: SQLiteDatabase) {
       card_id INTEGER NOT NULL,
       day TEXT NOT NULL,
       price REAL NOT NULL,
+      source TEXT NOT NULL DEFAULT 'cardmarket',
       PRIMARY KEY (card_id, day)
     );
     CREATE TABLE IF NOT EXISTS value_history (
@@ -18,9 +21,15 @@ export async function initializeHistoryTables(db: SQLiteDatabase) {
       game TEXT NOT NULL,
       value REAL NOT NULL,
       copies INTEGER NOT NULL,
+      source TEXT NOT NULL DEFAULT 'cardmarket',
       PRIMARY KEY (day, game)
     );
   `);
+  // Before the sources were kept, every price came from Cardmarket.
+  for (const table of ['price_history', 'value_history']) {
+    const columns = await db.getAllAsync<{ name: string }>(`PRAGMA table_info(${table})`);
+    if (!columns.some((column) => column.name === 'source')) await db.execAsync(`ALTER TABLE ${table} ADD COLUMN source TEXT NOT NULL DEFAULT 'cardmarket'`);
+  }
 }
 
 export type PricePoint = { cardId: number; day: string; price: number };
@@ -37,12 +46,19 @@ export async function forgetHistory(db: SQLiteDatabase, cardId: number): Promise
   await db.runAsync('DELETE FROM price_alerts WHERE card_id = ?', cardId);
 }
 
+type LastPrice = { price: number; source: string };
+
 /** The latest price known of every card. */
-async function lastPrices(db: SQLiteDatabase): Promise<Map<number, number>> {
-  const rows = await db.getAllAsync<{ card_id: number; price: number }>(
-    'SELECT h.card_id, h.price FROM price_history h JOIN (SELECT card_id, MAX(day) AS day FROM price_history GROUP BY card_id) l ON l.card_id = h.card_id AND l.day = h.day',
+async function latest(db: SQLiteDatabase): Promise<Map<number, LastPrice>> {
+  const rows = await db.getAllAsync<{ card_id: number } & LastPrice>(
+    'SELECT h.card_id, h.price, h.source FROM price_history h JOIN (SELECT card_id, MAX(day) AS day FROM price_history GROUP BY card_id) l ON l.card_id = h.card_id AND l.day = h.day',
   );
-  return new Map(rows.map((row) => [row.card_id, row.price]));
+  return new Map(rows.map((row) => [row.card_id, row]));
+}
+
+/** The last price of each card from a source, to show at once while the prices are read. */
+export async function lastPrices(db: SQLiteDatabase, source: PriceSource): Promise<Record<number, { price: number }>> {
+  return Object.fromEntries([...await latest(db)].flatMap(([id, last]) => (last.source === source ? [[id, { price: last.price }]] : [])));
 }
 
 /**
@@ -56,17 +72,22 @@ export async function recordPrices(
   prices: Record<number, { price: number | null } | null | undefined>,
   now = new Date(),
   emptied: GameId[] = [],
+  source: PriceSource = 'cardmarket',
 ): Promise<void> {
   const day = dayOf(now);
-  const known = await lastPrices(db);
+  const last = await latest(db);
   const totals = new Map<GameId, { value: number; copies: number; priced: boolean }>();
   for (const card of cards) {
     if (card.quantity <= 0) continue;
     const fresh = prices[card.id]?.price ?? null;
-    if (fresh !== null && fresh !== known.get(card.id)) {
-      await db.runAsync('INSERT INTO price_history (card_id, day, price) VALUES (?, ?, ?) ON CONFLICT(card_id, day) DO UPDATE SET price = excluded.price', card.id, day, fresh);
+    const before = last.get(card.id);
+    const known = before?.source === source ? before.price : null;
+    if (fresh !== null && fresh !== known) {
+      await db.runAsync('INSERT INTO price_history (card_id, day, price, source) VALUES (?, ?, ?, ?) ON CONFLICT(card_id, day) DO UPDATE SET price = excluded.price, source = excluded.source', card.id, day, fresh, source);
+      // What the user knew was the price of the other source.
+      if (before && before.source !== source) await db.runAsync('DELETE FROM price_alerts WHERE card_id = ?', card.id);
     }
-    const price = fresh ?? known.get(card.id) ?? null;
+    const price = fresh ?? known;
     const total = totals.get(card.game) ?? { value: 0, copies: 0, priced: false };
     total.copies += card.quantity;
     if (price !== null) { total.value += price * card.quantity; total.priced = true; }
@@ -75,23 +96,26 @@ export async function recordPrices(
   for (const [game, total] of totals) {
     if (!total.priced) continue;
     await db.runAsync(
-      'INSERT INTO value_history (day, game, value, copies) VALUES (?, ?, ?, ?) ON CONFLICT(day, game) DO UPDATE SET value = excluded.value, copies = excluded.copies',
-      day, game, Math.round(total.value * 100) / 100, total.copies,
+      'INSERT INTO value_history (day, game, value, copies, source) VALUES (?, ?, ?, ?, ?) ON CONFLICT(day, game) DO UPDATE SET value = excluded.value, copies = excluded.copies, source = excluded.source',
+      day, game, Math.round(total.value * 100) / 100, total.copies, source,
     );
   }
   for (const game of emptied) {
-    const last = await db.getFirstAsync<{ value: number }>('SELECT value FROM value_history WHERE game = ? ORDER BY day DESC LIMIT 1', game);
-    if (last?.value) await db.runAsync('INSERT INTO value_history (day, game, value, copies) VALUES (?, ?, 0, 0) ON CONFLICT(day, game) DO UPDATE SET value = 0, copies = 0', day, game);
+    const previous = await db.getFirstAsync<{ value: number; source: string }>('SELECT value, source FROM value_history WHERE game = ? ORDER BY day DESC LIMIT 1', game);
+    if (previous?.value) await db.runAsync('INSERT INTO value_history (day, game, value, copies, source) VALUES (?, ?, 0, 0, ?) ON CONFLICT(day, game) DO UPDATE SET value = 0, copies = 0', day, game, previous.source);
   }
 }
 
+/** The value of each day, for each game only from the source used last. */
 export async function listValueHistory(db: SQLiteDatabase): Promise<ValuePoint[]> {
-  return db.getAllAsync<ValuePoint>('SELECT day, game, value, copies FROM value_history ORDER BY day');
+  return db.getAllAsync<ValuePoint>('SELECT day, game, value, copies FROM value_history v WHERE source = (SELECT source FROM value_history l WHERE l.game = v.game ORDER BY day DESC LIMIT 1) ORDER BY day');
 }
 
+/** The prices of each card, only from the source used last. */
 export async function listPriceHistory(db: SQLiteDatabase): Promise<PricePoint[]> {
-  const rows = await db.getAllAsync<{ card_id: number; day: string; price: number }>('SELECT card_id, day, price FROM price_history ORDER BY day');
-  return rows.map((row) => ({ cardId: row.card_id, day: row.day, price: row.price }));
+  const rows = await db.getAllAsync<{ card_id: number; day: string; price: number; source: string }>('SELECT card_id, day, price, source FROM price_history ORDER BY day');
+  const sources = new Map(rows.map((row) => [row.card_id, row.source]));
+  return rows.filter((row) => row.source === sources.get(row.card_id)).map((row) => ({ cardId: row.card_id, day: row.day, price: row.price }));
 }
 
 /** Total value for each day, the last value of a game standing for the days it was not read. */

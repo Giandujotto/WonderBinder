@@ -3,7 +3,7 @@ import type { SQLiteDatabase } from 'expo-sqlite';
 import { createBackup, readBackup, restoreBackup } from '../backup/data';
 import { findAlert, listPriceAlerts, markAlertsSeen, updatePriceAlerts } from '../db/alerts';
 import { addCard, initializeDatabase, listCards, removeCard, type NewCard } from '../db/cards';
-import { recordPrices } from '../db/history';
+import { lastPrices, listPriceHistory, listValueHistory, recordPrices } from '../db/history';
 
 jest.mock('expo-sqlite', () => ({ useSQLiteContext: () => null }));
 jest.mock('expo-sqlite/kv-store', () => ({ __esModule: true, default: {} }));
@@ -50,9 +50,9 @@ describe('strong price moves', () => {
 
   it('waits for a reading of a second day', () => {
     expect(findAlert(points([1, 10], [5, 20]), 50, on(5))).toBeNull();
-    // The next morning the price may still be the one kept by the cache.
-    expect(findAlert(points([1, 10], [5, 20]), 50, on(6, 8))).toBeNull();
-    expect(findAlert(points([1, 10], [5, 20]), 50, on(6, 13))).toEqual({ from: 10, to: 20 });
+    // The next day the price may still be the saved one.
+    expect(findAlert(points([1, 10], [5, 20]), 50, on(6))).toBeNull();
+    expect(findAlert(points([1, 10], [5, 20]), 50, on(7, 8))).toEqual({ from: 10, to: 20 });
     expect(findAlert(points([1, 10], [5, 20], [6, 21]), 50, on(6, 8))).toEqual({ from: 10, to: 21 });
     expect(findAlert(points([1, 10], [5, 20], [6, 10.5]), 50, on(6))).toBeNull();
     expect(findAlert(points([5, 20]), 50, on(5))).toBeNull();
@@ -83,6 +83,7 @@ describe('alerts kept in the database', () => {
   it('does not repeat an alert already seen, until the price moves again', async () => {
     const { db, id, read } = await setup();
     expect(await read(10, on(1))).toEqual([]);
+    expect(await read(20, on(2))).toEqual([]);
     expect(await read(20, on(3))).toEqual([]);
     const found = await read(20, on(4));
     expect(found).toEqual([{ cardId: id, from: 10, to: 20 }]);
@@ -92,7 +93,7 @@ describe('alerts kept in the database', () => {
     expect(await listPriceAlerts(db)).toEqual([]);
     expect(await read(20, on(6))).toEqual([]);
     expect(await read(22, on(7))).toEqual([]);
-    await read(12, on(9));
+    await read(12, on(8));
     expect(await read(12, on(10))).toEqual([{ cardId: id, from: 20, to: 12 }]);
     // Still there at the next reading, measured from what the user knew.
     expect(await read(12.5, on(11))).toEqual([{ cardId: id, from: 20, to: 12.5 }]);
@@ -101,7 +102,7 @@ describe('alerts kept in the database', () => {
   it('drops an alert when the price goes back before being seen', async () => {
     const { read } = await setup();
     await read(10, on(1));
-    await read(20, on(3));
+    await read(20, on(2));
     expect(await read(20, on(4))).toHaveLength(1);
     expect(await read(10, on(5))).toEqual([]);
   });
@@ -109,7 +110,7 @@ describe('alerts kept in the database', () => {
   it('forgets the alerts of removed cards and of a restored collection', async () => {
     const { db, id, read } = await setup();
     await read(10, on(1));
-    await read(20, on(3));
+    await read(20, on(2));
     expect(await read(20, on(4))).toHaveLength(1);
     const backup = readBackup(await createBackup(db, { priceAlert: '100' }));
     expect(backup.settings.priceAlert).toBe('100');
@@ -118,6 +119,41 @@ describe('alerts kept in the database', () => {
     expect(await read(20, on(5))).toHaveLength(1);
     await removeCard(db, id);
     expect(await listPriceAlerts(db)).toEqual([]);
+  });
+});
+
+describe('prices of two sources', () => {
+  it('are never compared, and the old ones come back with their source', async () => {
+    const db = await open();
+    const id = await addCard(db, card);
+    const read = async (price: number | null, now: Date, source: 'cardmarket' | 'cardtrader') => {
+      const cards = await listCards(db);
+      await recordPrices(db, cards, { [id]: { price } }, now, [], source);
+      await updatePriceAlerts(db, cards, { [id]: { price } }, 50, now);
+    };
+    await read(10, on(1), 'cardmarket');
+    await read(30, on(3), 'cardtrader');
+    await read(30, on(6), 'cardtrader');
+    expect(await listPriceAlerts(db)).toEqual([]);
+    expect((await listPriceHistory(db)).map((point) => point.price)).toEqual([30]);
+    expect((await listValueHistory(db)).map((point) => point.value)).toEqual([30, 30]);
+    expect(await lastPrices(db, 'cardtrader')).toEqual({ [id]: { price: 30 } });
+    expect(await lastPrices(db, 'cardmarket')).toEqual({});
+    // The source survives a backup; a file from before says nothing and means Cardmarket.
+    const file = await createBackup(db, {});
+    await restoreBackup(db, readBackup(file), (uri) => uri);
+    expect((await listValueHistory(db)).map((point) => point.value)).toEqual([30, 30]);
+    expect(readBackup(file.replace(/,"source":"(cardmarket|cardtrader)"/g, '')).prices[0].source).toBe('cardmarket');
+    // Without the token again: the same price as before is written, being the current source's.
+    await read(10, on(8), 'cardmarket');
+    expect((await listPriceHistory(db)).map((point) => point.price)).toEqual([10, 10]);
+  });
+
+  it('adds the source to a database of an older version', async () => {
+    const db = await open();
+    await db.execAsync("DROP TABLE price_history; CREATE TABLE price_history (card_id INTEGER NOT NULL, day TEXT NOT NULL, price REAL NOT NULL, PRIMARY KEY (card_id, day)); INSERT INTO price_history VALUES (1, '2027-01-01', 4)");
+    await initializeDatabase(db);
+    expect(await lastPrices(db, 'cardmarket')).toEqual({ 1: { price: 4 } });
   });
 });
 

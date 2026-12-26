@@ -79,7 +79,7 @@ export default function BinderScreen() {
   const [gameData, setGameData] = useState<Map<string, CardData>>(() => new Map());
   const [loadingData, setLoadingData] = useState(false);
   const [openFilter, setOpenFilter] = useState<'set' | 'type' | 'subtype' | 'archetype' | 'legality' | null>(null);
-  const [priceSource, setPriceSource] = useState<PriceSource>('cardmarket');
+  const [priceSource, setPriceSource] = useState<PriceSource>('cardtrader');
   const [sort, setSort] = useState<SortMode>('recent');
   const [showSort, setShowSort] = useState(false);
   /** Cards chosen with a long press; while not empty, a tap selects instead of opening. */
@@ -87,7 +87,7 @@ export default function BinderScreen() {
   const selecting = selection.size > 0;
 
   useEffect(() => {
-    void Storage.getItem(PRICE_SOURCE_KEY).then((value) => { if (value === 'cardtrader') setPriceSource('cardtrader'); }).catch(() => undefined);
+    void Storage.getItem(PRICE_SOURCE_KEY).then((value) => { if (value === 'cardmarket') setPriceSource('cardmarket'); }).catch(() => undefined);
     void Storage.getItem(SORT_KEY).then((value) => { if (SORTS.some((option) => option.id === value)) setSort(value as SortMode); }).catch(() => undefined);
   }, []);
   const chooseSort = (mode: SortMode) => {

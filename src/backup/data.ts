@@ -42,10 +42,10 @@ const TABLES = {
     { name: 'group_id', kind: 'id', required: true }, { name: 'section_id', kind: 'count', required: true }, { name: 'card_id', kind: 'id', required: true }, { name: 'quantity', kind: 'count', required: true },
   ] },
   prices: { table: 'price_history', columns: [
-    { name: 'card_id', kind: 'id', required: true }, { name: 'day', kind: 'day', required: true }, { name: 'price', kind: 'number', required: true },
+    { name: 'card_id', kind: 'id', required: true }, { name: 'day', kind: 'day', required: true }, { name: 'price', kind: 'number', required: true }, { name: 'source', kind: 'text', fallback: 'cardmarket' },
   ] },
   values: { table: 'value_history', columns: [
-    { name: 'day', kind: 'day', required: true }, { name: 'game', kind: 'game', required: true }, { name: 'value', kind: 'number', required: true }, { name: 'copies', kind: 'count', required: true },
+    { name: 'day', kind: 'day', required: true }, { name: 'game', kind: 'game', required: true }, { name: 'value', kind: 'number', required: true }, { name: 'copies', kind: 'count', required: true }, { name: 'source', kind: 'text', fallback: 'cardmarket' },
   ] },
 } satisfies Record<string, { table: string; columns: Column[] }>;
 type TableKey = keyof typeof TABLES;

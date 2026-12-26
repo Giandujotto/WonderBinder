@@ -4,10 +4,10 @@ import { useSQLiteContext } from 'expo-sqlite';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { AppState, Image, Pressable, ScrollView, StyleSheet, Text, useWindowDimensions, View } from 'react-native';
 import { BinderCard, GAMES, listCards, type Game } from '../src/db/cards';
-import { getCardmarketPrices, type MarketPrice } from '../src/catalog/cardmarket';
+import { collectionSource, getCollectionPrices, SOURCE_NAMES, type CollectionPrices, type PriceSource } from '../src/catalog/collectionPrices';
 import { getAlertPercent } from '../src/alertSetting';
 import { listPriceAlerts, updatePriceAlerts, type PriceAlert } from '../src/db/alerts';
-import { dayOf, recordPrices } from '../src/db/history';
+import { dayOf, lastPrices, recordPrices } from '../src/db/history';
 import { CardArt, GameEmblem, IconButton } from '../src/components/ui';
 import { chooseGames, READY_GAMES, useGameSettings } from '../src/games';
 import WelcomeScreen from '../src/screens/welcome';
@@ -25,7 +25,11 @@ export default function HomeScreen() {
   const { width } = useWindowDimensions();
   // Rounded down: half a pixel too much would leave one tile per row.
   const tileWidth = Math.floor((Math.min(width, 520) - 40 - 12) / 2 - 0.5);
-  const [marketPrices, setMarketPrices] = useState<Record<number, MarketPrice> | null>(null);
+  const [prices, setPrices] = useState<CollectionPrices | null>(null);
+  /** CardTrader with a token, otherwise Cardmarket; null until known. Read again on focus: the token is entered in the settings. */
+  const [source, setSource] = useState<PriceSource | null>(null);
+  /** Away from the home the search stops: the binder does its own, and what was found is saved. */
+  const [focused, setFocused] = useState(false);
 
   const [alerts, setAlerts] = useState<PriceAlert[]>([]);
   const [alertPercent, setAlertPercent] = useState<number | null>(null);
@@ -41,6 +45,8 @@ export default function HomeScreen() {
 
   useFocusEffect(useCallback(() => {
     setToday(dayOf(new Date()));
+    setFocused(true);
+    void collectionSource().then(setSource);
     void getAlertPercent().then(setAlertPercent);
     void listPriceAlerts(db).then(setAlerts);
     void listCards(db).then((found) => {
@@ -48,6 +54,7 @@ export default function HomeScreen() {
       setLoaded(true);
       setShowcase(pickShowcase(found));
     });
+    return () => setFocused(false);
   }, [db]));
 
   // Binders from before the first-launch question: every game stays on and the question is never asked.
@@ -56,22 +63,29 @@ export default function HomeScreen() {
     if (undecided && allCards.length > 0) void chooseGames(READY_GAMES.map((game) => game.id)).catch(() => undefined);
   }, [undecided, allCards.length]);
 
-  // Cardmarket prices (no token needed); each card's price is cached, so this is cheap after the first time.
-  const priceKey = cards.map((card) => `${card.id}:${card.externalId}:${card.foil}:${card.quantity}`).join('|');
+  // Each card's price is saved for a day, so this is cheap after the first time.
+  const priceKey = cards.map((card) => `${card.id}:${card.externalId}:${card.setName}:${card.collectorNumber}:${card.rarity}:${card.language}:${card.condition}:${card.foil}:${card.quantity}`).join('|');
   useEffect(() => {
     let active = true;
-    if (!loaded || alertPercent === null) return undefined;
-    void getCardmarketPrices(cards).then(async (found) => {
+    if (!loaded || alertPercent === null || !source || !focused) return undefined;
+    void (async () => {
+      // The last prices known at once, also offline; the ones just read take their place.
+      const last = await lastPrices(db, source);
+      const show = (known: CollectionPrices) => {
+        if (active) setPrices({ ...last, ...Object.fromEntries(Object.entries(known).filter(([, item]) => item.price !== null)) });
+      };
+      show({});
+      const found = await getCollectionPrices(source, cards, show, () => active);
       if (!active) return;
-      setMarketPrices(found);
+      show(found);
       // One value a day, for the trend.
-      await recordPrices(db, cards, found, new Date(), games.filter((game) => !cards.some((card) => card.game === game.id)).map((game) => game.id));
+      await recordPrices(db, cards, found, new Date(), games.filter((game) => !cards.some((card) => card.game === game.id)).map((game) => game.id), source);
       await updatePriceAlerts(db, cards, found, alertPercent);
       setAlerts(await listPriceAlerts(db));
-    }).catch((error) => console.warn('Prices not read or saved', error));
+    })().catch((error) => console.warn('Prices not read or saved', error));
     return () => { active = false; };
     // eslint-disable-next-line react-hooks/exhaustive-deps -- priceKey captures the relevant card fields.
-  }, [priceKey, loaded, alertPercent, today]);
+  }, [priceKey, loaded, alertPercent, today, source, focused]);
 
   const stats = useMemo(() => {
     const byGame = new Map<string, { copies: number; value: number; priced: boolean }>(
@@ -79,22 +93,20 @@ export default function HomeScreen() {
     );
     let value = 0;
     let priced = false;
-    const sources = new Set<string>();
     for (const card of cards) {
       const entry = byGame.get(card.game);
       if (!entry) continue;
       entry.copies += card.quantity;
-      const price = marketPrices?.[card.id]?.price;
+      const price = prices?.[card.id]?.price;
       if (price != null) {
         entry.value += price * card.quantity;
         entry.priced = true;
         value += price * card.quantity;
         priced = true;
-        sources.add('Cardmarket');
       }
     }
-    return { byGame, total: cards.reduce((sum, card) => sum + card.quantity, 0), unique: cards.length, value: priced ? value : null, sources: [...sources].join(' + ') };
-  }, [cards, marketPrices]);
+    return { byGame, total: cards.reduce((sum, card) => sum + card.quantity, 0), unique: cards.length, value: priced ? value : null };
+  }, [cards, prices]);
 
   const shownIds = useMemo(() => new Set(cards.map((card) => card.id)), [cards]);
   const shownAlerts = alerts.filter((alert) => shownIds.has(alert.cardId));
@@ -129,7 +141,7 @@ export default function HomeScreen() {
               <Text style={styles.heroValueSource}>Andamento ›</Text>
             </Pressable>
           )}
-          {stats.value !== null && <Text style={type.caption}>{stats.sources}</Text>}
+          {stats.value !== null && <Text style={type.caption}>{source ? `Prezzi ${SOURCE_NAMES[source]}` : ''}</Text>}
         </View>
 
         {shownAlerts.length > 0 && (

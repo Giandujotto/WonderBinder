@@ -1,11 +1,11 @@
-import { useCallback, useMemo, useState, type ReactNode } from 'react';
+import { useCallback, useMemo, useRef, useState, type ReactNode } from 'react';
 import { router, useFocusEffect, useLocalSearchParams } from 'expo-router';
 import { useSQLiteContext } from 'expo-sqlite';
 import { ActivityIndicator, KeyboardAvoidingView, Platform, Pressable, ScrollView, Share, StyleSheet, Text, TextInput, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useCatalogProviders } from '../catalog';
 import type { CardData } from '../catalog/cardData';
-import { getCardmarketPrices, type MarketPrice } from '../catalog/cardmarket';
+import { collectionSource, getCollectionPrices, SOURCE_NAMES, type CollectionPrices, type PriceSource } from '../catalog/collectionPrices';
 import { loadGameData } from '../catalog/gameData';
 import { BarChart, ShareBars } from '../components/Charts';
 import { CardArt, Chip, ScreenHeader, SectionLabel } from '../components/ui';
@@ -31,7 +31,10 @@ export default function DeckScreen() {
   const [gone, setGone] = useState(false);
   const [data, setData] = useState<Map<string, CardData> | null>(null);
   const [offline, setOffline] = useState(false);
-  const [prices, setPrices] = useState<Record<number, MarketPrice> | null>(null);
+  const [prices, setPrices] = useState<CollectionPrices | null>(null);
+  const [source, setSource] = useState<PriceSource>('cardmarket');
+  /** Each reading of the prices stops when another starts or the screen is left. */
+  const reading = useRef(0);
 
   const refresh = useCallback(async () => {
     const found = await loadDeck(db, game.id, groupId);
@@ -39,7 +42,13 @@ export default function DeckScreen() {
     setGone(!found);
     if (!found) return;
     const cards = found.rows.map((row) => row.card);
-    void getCardmarketPrices(cards).then(setPrices).catch(() => undefined);
+    const turn = ++reading.current;
+    const isActive = () => reading.current === turn;
+    const show = (known: CollectionPrices) => { if (isActive()) setPrices(known); };
+    void collectionSource().then((from) => {
+      if (isActive()) setSource(from);
+      return getCollectionPrices(from, cards, show, isActive);
+    }).then(show).catch(() => undefined);
     try {
       setData(await loadGameData(db, cards));
       setOffline(false);
@@ -48,7 +57,10 @@ export default function DeckScreen() {
       setOffline(true);
     }
   }, [db, game.id, groupId]);
-  useFocusEffect(useCallback(() => { void refresh(); }, [refresh]));
+  useFocusEffect(useCallback(() => {
+    void refresh();
+    return () => { reading.current += 1; };
+  }, [refresh]));
 
   const cards = useMemo(() => (deck && data ? toDeckCards(deck.rows, data) : null), [deck, data]);
   const format = deck?.group.format ?? null;
@@ -137,7 +149,7 @@ export default function DeckScreen() {
 
           <Block title="VALORE E CARTE CHE MANCANO">
             <View style={styles.numbers}>
-              <View><Text style={styles.number}>{prices ? euro(value) : '…'}</Text><Text style={type.caption}>valore · Cardmarket</Text></View>
+              <View><Text style={styles.number}>{prices ? euro(value) : '…'}</Text><Text style={type.caption}>valore · {SOURCE_NAMES[source]}</Text></View>
               <View><Text style={[styles.number, missingCopies > 0 && { color: colors.danger }]}>{missingCopies}</Text><Text style={type.caption}>{missingCopies === 1 ? 'copia da trovare' : 'copie da trovare'}</Text></View>
               {missingCopies > 0 && <View><Text style={styles.number}>{prices ? euro(cost) : '…'}</Text><Text style={type.caption}>per completarlo</Text></View>}
             </View>

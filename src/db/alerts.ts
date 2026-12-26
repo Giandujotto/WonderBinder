@@ -6,8 +6,6 @@ import { dayOf, listPriceHistory, type PricePoint } from './history';
 export const ALERT_DAYS = 30;
 /** Below this difference in euros a move is not worth an alert: commons double all the time. */
 export const ALERT_MIN_EUROS = 2;
-/** The prices are kept by the catalog cache for up to this many hours. */
-const CACHE_HOURS = 12;
 
 /** `price` is null when nothing is waiting to be seen; `seen_*` is what the user already knows. */
 export async function initializeAlertTables(db: SQLiteDatabase) {
@@ -45,8 +43,8 @@ export function findAlert(points: PricePoint[], percent: number, now: Date, seen
   const from = seen && seen.day >= since ? seen.price : ([...points].reverse().find((point) => point.day <= since) ?? points[0]).price;
   const direction = move(from, last.price, percent);
   if (!direction) return null;
-  // Written today, or yesterday and possibly still read from the cache: the price before must agree.
-  const single = last.day === dayOf(now) || (last.day === daysBefore(now, 1) && now.getHours() < CACHE_HOURS);
+  // Written today or yesterday, and the prices are kept for a day: it may be a single reading, so the price before must agree.
+  const single = last.day >= daysBefore(now, 1);
   const before = points[points.length - 2];
   if (single && (!before || move(from, before.price, percent) !== direction)) return null;
   return { from, to: last.price };

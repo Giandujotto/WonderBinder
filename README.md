@@ -30,7 +30,7 @@ La prima esecuzione può chiedere di configurare/collegare il progetto EAS e le 
 ## Funzionalità
 
 - Collezione locale su SQLite: nome italiano e inglese, set, numero, rarità, lingua della copia, quantità e condizione (M → PO).
-- Home con un raccoglitore per gioco (Magic, Yu-Gi-Oh!, One Piece, Pokémon): ogni riquadro mostra 3 carte casuali della collezione e il valore stimato (prezzi Cardmarket), con il totale della collezione in alto.
+- Home con un raccoglitore per gioco (Magic, Yu-Gi-Oh!, One Piece, Pokémon): ogni riquadro mostra 3 carte casuali della collezione e il valore stimato (prezzi CardTrader con il token, altrimenti Cardmarket), con il totale della collezione in alto.
 - Raccoglitore con ricerca (anche per nome inglese o numero), filtri per rarità, set, tipo e, per Magic, colore; vista griglia o elenco. Tocca per modificare, tieni premuto per rimuovere (l'immagine salvata viene cancellata).
 - Aggiunta carta: cerca per nome in italiano o inglese, poi scegli set e versione; in alternativa inserimento manuale.
 - Scanner continuo (pulsante ◎): inquadra le carte una dopo l'altra, senza premere nulla, finché non tocchi "Fine". Le riconosce dal testo stampato, sul telefono e offline: Yu-Gi-Oh! dal codice del set (es. MAMS-IT040), Magic da set e numero in basso a sinistra (es. DMU • IT, 0123) o dal nome, One Piece dal codice (es. OP01-024), Pokémon dal nome. Legge direttamente i fotogrammi del video, più volte al secondo, vibra a ogni carta trovata e ha torcia, zoom e tocco per mettere a fuoco. Poi un riepilogo permette di correggere set, versione, lingua, condizione, finitura e quantità prima di inserirle tutte insieme. Nessuna foto viene scattata o salvata: nel raccoglitore va l'immagine del catalogo.
@@ -78,7 +78,7 @@ Con un token personale CardTrader (Impostazioni ⚙ nella home) i raccoglitori m
 
 Per Yu-Gi-Oh! CardTrader dà anche l’immagine della versione esatta, comprese le arti alternative: la carta nel raccoglitore la usa solo quando un solo blueprint corrisponde a set, numero, rarità e illustrazione; altrimenti resta l’immagine di YGOPRODeck.
 
-I prezzi restano salvati sul telefono (CardTrader 6 ore, Cardmarket 12 ore, una voce per carta): aggiungendo una carta si scarica solo il suo prezzo, e CardTrader scarica al massimo due espansioni alla volta.
+I prezzi restano salvati sul telefono (24 ore, una voce per carta; quelli CardTrader più vecchi restano visibili fino a un mese mentre arrivano i nuovi): aggiungendo una carta si scarica solo il suo prezzo, e CardTrader scarica al massimo due espansioni alla volta.
 
 ## Verifiche
 
