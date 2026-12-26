@@ -28,6 +28,51 @@ export function onePieceExpansion<T extends { name?: unknown }>(expansions: T[],
   });
 }
 
+/** Our promos are one set; there they are split by where they were given out. */
+const PROMO_SET = 'One Piece Promotion Cards';
+const PROMO_EXPANSIONS: [RegExp, string][] = [
+  [/premium card collection/i, 'Premium Card Collection'],
+  [/judge/i, 'Judge Promos'],
+  [/winner/i, 'Winner Pack'],
+  [/tournament pack/i, 'Tournament Pack'],
+  [/treasure cup/i, 'Treasure Cup'],
+  [/magazine|jump/i, 'Magazine Promos'],
+  [/championship|regional|finalist|\bCS \d/i, 'Championships Promo'],
+  [/store|event pack|pirates party|participation|release event|sealed battle|tournament/i, 'Store Tournaments Promos'],
+];
+
+/** The expansions that can hold a promo, the likeliest first; empty when the card is not one. */
+export function onePiecePromoExpansions<T extends { name?: unknown }>(expansions: T[], card: Pick<BinderCard, 'name' | 'setName'>): T[] {
+  if (card.setName !== PROMO_SET) return [];
+  const named = (name: string) => expansions.find((item) => normalize(item.name) === normalize(name));
+  // The plain DON!! of the starter decks is listed with the first booster.
+  const names = card.name === 'DON!!' ? ['OP-01: Romance Dawn']
+    : [...PROMO_EXPANSIONS.filter(([test]) => test.test(card.name)).map(([, name]) => name), 'One Piece Promos', 'One Piece Products'];
+  return [...new Set(names.map(named))].filter((item): item is NonNullable<typeof item> => item !== undefined) as T[];
+}
+
+const promoWords = (value: string) => value.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().split(/[^a-z0-9]+/).filter((word) => word && !/^(the|of|one|piece|card|cards|promo|promos|vol|ver|version|set)$/.test(word));
+
+/**
+ * The one promo that says the same of itself: the same card was given out many times, at very different
+ * prices, so no price is better than another promo's.
+ */
+function samePromo(card: Pick<BinderCard, 'name' | 'nameEn'>, blueprints: ApiRecord[], expansionName: string): ApiRecord[] {
+  const plain = card.nameEn ?? '';
+  const tag = promoWords(plain && card.name.startsWith(plain) ? card.name.slice(plain.length) : card.name.replace(/^[^(]*/, ''));
+  if (!tag.length) return blueprints.length === 1 ? blueprints : [];
+  const numbers = tag.filter((word) => /^\d+$/.test(word)).map(Number);
+  const scored = blueprints.map((item) => {
+    const own = promoWords([item.version, String(item.name ?? '').replace(/^[^(]*/, '')].filter(Boolean).join(' '));
+    const ownNumbers = own.filter((word) => /^\d+$/.test(word)).map(Number);
+    // "Vol. 4" is not "Vol. 5".
+    if (ownNumbers.some((number) => !numbers.includes(number)) || (ownNumbers.length > 0 && numbers.length > ownNumbers.length)) return { item, score: 0 };
+    const words = new Set([...own, ...promoWords(expansionName)]);
+    return { item, score: tag.filter((word) => words.has(word)).length };
+  }).filter(({ score }) => score > 0).sort((a, b) => b.score - a.score);
+  return scored.length === 1 || (scored.length > 1 && scored[0].score > scored[1].score) ? [scored[0].item] : [];
+}
+
 function numberOf(blueprint: ApiRecord): string {
   const fixed = Object.entries((blueprint.fixed_properties ?? {}) as ApiRecord).find(([key]) => key.endsWith('collector_number'))?.[1];
   return String(fixed ?? blueprint.collector_number ?? '').trim();
@@ -41,12 +86,12 @@ const RARE = [/manga/i, /\bSPR?\b|special/i, /wanted/i];
  * CardTrader's blueprints of a card. Alternate arts have a letter after the number ("OP05-034a"): an
  * alternate art never takes the price of the ordinary card, nor the other way round.
  */
-export function onePieceBlueprints(card: Pick<BinderCard, 'name' | 'nameEn' | 'collectorNumber'>, blueprints: ApiRecord[], match?: OnePieceMatch): ApiRecord[] {
+export function onePieceBlueprints(card: Pick<BinderCard, 'name' | 'nameEn' | 'collectorNumber'> & { setName?: string | null }, blueprints: ApiRecord[], match?: OnePieceMatch, expansionName = ''): ApiRecord[] {
   const sold = match?.idProduct === undefined ? []
     : blueprints.filter((item) => Array.isArray(item.card_market_ids) && item.card_market_ids.some((id) => Number(id) === match.idProduct));
   if (sold.length && match?.certain) return sold;
   if (isDonName(card.name)) {
-    const same = blueprints.filter((item) => [item.name, `${item.name ?? ''} ${item.version ?? ''}`].some((name) => sameDon(String(name ?? ''), card)));
+    const same = blueprints.filter((item) => sameDon(`${item.name ?? ''} ${item.version ?? ''}`, card));
     // No number tells DON!! cards apart: no price rather than another artwork's.
     return same.length === 1 ? same : [];
   }
@@ -63,6 +108,7 @@ export function onePieceBlueprints(card: Pick<BinderCard, 'name' | 'nameEn' | 'c
     // A manga or SP copy needs its own blueprint; an ordinary alternate art must not be one of those.
     kept = kept.filter((item) => (tag ? tag.test(versionText(item)) : !RARE.some((rare) => rare.test(versionText(item)))));
   }
+  if (card.setName === PROMO_SET) return samePromo(card, kept, expansionName);
   const both = kept.filter((item) => sold.includes(item));
   return both.length ? both : kept;
 }

@@ -1,5 +1,5 @@
 import { describe, expect, it } from '@jest/globals';
-import { onePieceBlueprints, onePieceExpansion } from '../catalog/onepieceOffers';
+import { onePieceBlueprints, onePieceExpansion, onePiecePromoExpansions } from '../catalog/onepieceOffers';
 import { onePieceProducts, PROMO_DONS } from '../catalog/onepiecePrices';
 import type { CatalogPrinting } from '../catalog/types';
 
@@ -64,5 +64,34 @@ describe('cheap cards on Cardmarket', () => {
     ], [[1, 'Gecko Moria (ST03-004)', 5239], [2, 'Gecko Moria (ST03-004)', 5239], [3, 'DON!!', PROMO_DONS], [4, 'DON!!', PROMO_DONS]], new Map([['ST03', 5239]]), (id) => prices[id] ?? null);
     expect(found.get('ST03-004')).toEqual({ idProduct: 2, certain: false });
     expect(found.get('don:base')).toEqual({ idProduct: 3, certain: false });
+  });
+});
+
+describe('One Piece promos on CardTrader', () => {
+  const promo = (name: string, nameEn: string, collectorNumber: string | null) => ({ name, nameEn, collectorNumber, setName: 'One Piece Promotion Cards' });
+  const sets = ['OP-01: Romance Dawn', 'One Piece Promos', 'One Piece Products', 'Judge Promos', 'Store Tournaments Promos'].map((name) => ({ name }));
+  const sold = (id: number, version: string | null) => ({ id, name: 'Nami', version, fixed_properties: { collector_number: 'OP01-016' } });
+
+  it('finds the plain DON!! among the cards of the first booster', () => {
+    const don = promo('DON!!', 'DON!!', null);
+    expect(onePiecePromoExpansions(sets, don).map((set) => set.name)).toEqual(['OP-01: Romance Dawn']);
+    const list = [{ id: 1, name: 'DON!!', version: 'Luffy' }, { id: 2, name: 'DON!!', version: 'Non-Foil' }, { id: 3, name: 'Nami', version: null }];
+    expect(onePieceBlueprints(don, list, { setCode: 'Promo', idProduct: 5, certain: false }).map((item) => item.id)).toEqual([2]);
+    expect(onePieceBlueprints({ ...don, name: 'DON!! (Luffy)' }, list).map((item) => item.id)).toEqual([1]);
+  });
+
+  it('looks for a promo where it was given out', () => {
+    expect(onePiecePromoExpansions(sets, promo('Nami (Judge Pack Vol. 5)', 'Nami', 'OP01-016')).map((set) => set.name)).toEqual(['Judge Promos', 'One Piece Promos', 'One Piece Products']);
+    expect(onePiecePromoExpansions(sets, { name: 'Nami', setName: 'Romance Dawn' })).toEqual([]);
+  });
+
+  it('never takes the price of another promo of the same card', () => {
+    const ids = (tag: string, list: ReturnType<typeof sold>[], expansion = 'One Piece Promos') => onePieceBlueprints(promo(`Nami (${tag})`, 'Nami', 'OP01-016'), list, undefined, expansion).map((item) => item.id);
+    const list = [sold(1, 'Event Pack Vol. 1'), sold(2, 'Event Pack Vol. 2'), sold(3, 'One Piece Film Red Promo')];
+    expect(ids('Event Pack Vol. 2', list)).toEqual([2]);
+    expect(ids('One Piece Film Red', list)).toEqual([3]);
+    expect(ids('Event Pack Vol. 4', list)).toEqual([]);
+    expect(ids('Pirates Party Vol. 1', [sold(1, 'Event Pack')])).toEqual([]);
+    expect(ids('Judge Pack Vol. 5', [sold(4, null)], 'Judge Promos')).toEqual([4]);
   });
 });

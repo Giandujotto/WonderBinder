@@ -31,6 +31,9 @@ export function tokenNumberKey(value: unknown): string {
 /** The words of a name whatever their order: "The Dark Emperor Structure Deck" is "Structure Deck: The Dark Emperor" there. */
 const wordKey = (value: unknown) => String(value ?? '').normalize('NFD').replace(/[\u0300-\u036f'’.]/g, '').toLowerCase().split(/[^a-z0-9]+/).filter((word) => word && word !== 'the').sort().join(' ');
 
+/** Expansions whose whole name is a common word of other sets: "Crimson Vow Commander" is not "Commander". */
+const GENERIC = new Set(['commander', 'legends']);
+
 /** CardTrader's expansion for a set name from our catalogs, among those of the same game. */
 export function findExpansion<T extends { name?: unknown; code?: unknown }>(expansions: T[], cardSet: string): T | undefined {
   const plain = cardSet.replace(/\sTokens$/i, '');
@@ -49,7 +52,7 @@ export function findExpansion<T extends { name?: unknown; code?: unknown }>(expa
   if (setName.length < 5) return undefined;
   const distance = (item: T) => Math.abs(normalize(item.name).length - setName.length);
   return expansions
-    .filter((item) => normalize(item.name) && (normalize(item.name).includes(setName) || setName.includes(normalize(item.name))))
+    .filter((item) => !GENERIC.has(normalize(item.name)) && normalize(item.name) && (normalize(item.name).includes(setName) || setName.includes(normalize(item.name))))
     .sort((a, b) => distance(a) - distance(b))[0];
 }
 

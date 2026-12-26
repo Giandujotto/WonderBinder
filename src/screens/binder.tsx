@@ -265,6 +265,8 @@ export default function BinderScreen() {
     ? cards.reduce((sum, card) => sum + (priceOf(card)?.price ?? 0) * card.quantity, 0)
     : null;
   const missingPrices = loadedPrices ? cards.filter((card) => priceOf(card)?.price === null).length : 0;
+  /** CardTrader's prices arrive a few sets at a time. */
+  const pendingPrices = loadedPrices ? cards.filter((card) => priceOf(card) === undefined).length : 0;
   const approximatePrices = loadedPrices ? cards.some((card) => priceOf(card)?.approximate) : false;
   const askForToken = () => offerAction(
     'Serve il token CardTrader',
@@ -419,7 +421,7 @@ export default function BinderScreen() {
             <View style={styles.summaryStatWide}>
               <Text style={styles.summaryValue} numberOfLines={1}>{`${approximatePrices ? '≈ ' : ''}€${totalValue.toFixed(2)}`}</Text>
               <Text style={type.caption} numberOfLines={2}>
-                {sourceLabel}{missingPrices ? ` · ${missingPrices} senza prezzo` : ''}
+                {sourceLabel}{pendingPrices ? ` · ${pendingPrices} in arrivo…` : ''}{missingPrices ? ` · ${missingPrices} senza prezzo` : ''}
               </Text>
             </View>
           )}

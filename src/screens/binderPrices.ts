@@ -15,11 +15,13 @@ export function shownPrice(
   source: PriceSource,
   card: BinderCard,
   cardmarket: Record<number, MarketPrice> | null,
-  cardtrader: Record<number, PriceMatch | null> | null,
+  cardtrader: Record<number, PriceMatch | null | undefined> | null,
 ): ShownPrice | undefined {
   if (source === 'cardtrader') {
     if (!cardtrader) return undefined;
     const match = cardtrader[card.id];
+    // Still being searched: not the same as without a price.
+    if (match === undefined) return undefined;
     // An offer out of the market would inflate the total: the Cardmarket trend is closer to the value.
     const market = cardmarket?.[card.id];
     if (match && market && farAboveMarket(card, match.price, market)) {
@@ -67,9 +69,11 @@ export function useBinderPrices(db: SQLiteDatabase, allCards: BinderCard[], setA
         if (active) setPrices(null);
         return;
       }
-      const found = await getCardTraderPrices(allCards).catch(() => null);
+      const found = await getCardTraderPrices(allCards, (known) => { if (active) setPrices(known); }, () => active).catch(() => null);
       if (!active) return;
-      setPrices(found?.prices ?? null);
+      if (found) setPrices(found.prices);
+      // Offline: the saved prices stay, the others are shown as missing rather than still loading.
+      else setPrices((known) => Object.fromEntries(allCards.map((card) => [card.id, known?.[card.id] ?? null])));
       // Yu-Gi-Oh!: CardTrader's picture of the exact version (alternate artworks) replaces the usual one.
       const changed = Object.entries(found?.images ?? {})
         .map(([id, uri]) => ({ id: Number(id), uri }))

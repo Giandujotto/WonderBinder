@@ -4,14 +4,18 @@ import type { BinderCard } from '../db/cards';
 import { cached, inBatches, readCached, writeCached } from './cache';
 import { getCardmarketPrices, onePieceMatches } from './cardmarket';
 import { loadLorcana } from './lorcana';
-import { onePieceBlueprints, onePieceExpansion } from './onepieceOffers';
-import { artOf, closestOffer, farAboveMarket, findExpansion, isTokenSet, looksAlternate, normalize, numberKey, tokenNumberKey, type PriceMatch } from './offers';
+import { onePieceBlueprints, onePieceExpansion, onePiecePromoExpansions, type OnePieceMatch } from './onepieceOffers';
+import { artOf, closestOffer, farAboveMarket, isTokenSet, looksAlternate, normalize, numberKey, tokenNumberKey, type PriceMatch } from './offers';
+import { expansionsFor } from './setAliases';
 
 export type { PriceMatch } from './offers';
 
 const HOUR = 60 * 60 * 1000;
-/** Offers change during the day: a price is reused for a few hours, then read again. */
-const PRICE_TTL = 6 * HOUR;
+/** CardTrader renews the offers it gives us about once a day: asking more often returns the same ones. */
+const PRICE_TTL = 24 * HOUR;
+/** Without offers it is asked again sooner. */
+const NO_OFFER_TTL = 6 * HOUR;
+/** An older price is still shown, for up to a week, while the new one arrives. */
 
 const CARDTRADER_TOKEN_KEY = 'cardtrader_bearer_token';
 const CARDTRADER_API_BASE = 'https://api.cardtrader.com/api/v2';
@@ -119,39 +123,96 @@ const IMAGE_TTL = 30 * 24 * HOUR;
 /** The printing decides the picture: card and artwork (in the id), set number and rarity. */
 const imageCacheKey = (card: BinderCard) => `cardtrader:image:v2:${card.externalId ?? ''}:${card.setName ?? ''}:${card.collectorNumber ?? ''}:${card.rarity ?? ''}`;
 
+const PRICE_KEEP = 7 * 24 * HOUR;
+type StoredPrice = { match: PriceMatch | null; at: number };
+
 /** Everything the closest offer depends on: a change to the copy asks CardTrader again. */
 function priceCacheKey(card: BinderCard) {
-  return ['cardtrader:price:v3', card.game, card.externalId ?? normalize(card.nameEn ?? card.name), card.setName, card.collectorNumber, card.rarity, card.language, card.condition, card.foil ? 1 : 0]
+  return ['cardtrader:price:v4', card.game, card.externalId ?? normalize(card.nameEn ?? card.name), card.setName, card.collectorNumber, card.rarity, card.language, card.condition, card.foil ? 1 : 0]
     .map((part) => part ?? '')
     .join(':');
 }
 
+const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+
+/** CardTrader accepts 10 offer requests a second: each one takes the next free moment. */
+const OFFERS_GAP = 125;
+let nextOffers = 0;
+async function offersTurn(): Promise<void> {
+  const now = Date.now();
+  const at = Math.max(now, nextOffers);
+  nextOffers = at + OFFERS_GAP;
+  if (at > now) await wait(at - now);
+}
+
+/** Requests under way: when the binder changes meanwhile, the new search shares their answer. */
+const underWay = new Map<string, Promise<unknown>>();
+
 /**
- * A request to CardTrader. An expansion nobody asked for lately is prepared on the spot, and meanwhile
+ * A list from CardTrader. An expansion nobody asked for lately is prepared on the spot, and meanwhile
  * the answer is 503 with the seconds to wait: asked again, up to a minute in all.
  */
-async function requestList(path: string, headers: Record<string, string>): Promise<Response> {
-  let waited = 0;
-  for (;;) {
-    const response = await fetch(`${CARDTRADER_API_BASE}/${path}`, { headers });
-    if (response.status !== 503 && response.status !== 429) return response;
-    const seconds = Math.min(Math.max(Number(response.headers.get('Retry-After')) || 5, 1), 30);
-    if (waited + seconds > 60) return response;
-    waited += seconds;
-    await new Promise((resolve) => setTimeout(resolve, seconds * 1000));
-  }
+function requestList(path: string, headers: Record<string, string>): Promise<unknown> {
+  const running = underWay.get(path);
+  if (running) return running;
+  const load = async () => {
+    let waited = 0;
+    for (;;) {
+      if (path.startsWith('marketplace/')) await offersTurn();
+      const response = await fetch(`${CARDTRADER_API_BASE}/${path}`, { headers });
+      if (response.ok) return await response.json() as unknown;
+      const seconds = Math.min(Math.max(Number(response.headers.get('Retry-After')) || 5, 1), 30);
+      if ((response.status !== 503 && response.status !== 429) || waited + seconds > 60) throw new Error(`CardTrader ${response.status}`);
+      waited += seconds;
+      await wait(seconds * 1000);
+    }
+  };
+  const request = load().finally(() => underWay.delete(path));
+  underWay.set(path, request);
+  return request;
 }
 
 /** Offers of one blueprint in the copy's language and finish; empty when the request fails. */
 async function blueprintOffers(blueprintId: string, card: BinderCard, headers: Record<string, string>): Promise<ApiRecord[]> {
   const params = new URLSearchParams({ blueprint_id: blueprintId, foil: String(card.foil) });
   if (card.language) params.set('language', card.language);
-  try {
-    const response = await fetch(`${CARDTRADER_API_BASE}/marketplace/products?${params.toString()}`, { headers });
-    return response.ok ? responseItems(await response.json()) : [];
-  } catch {
-    return [];
+  return requestList(`marketplace/products?${params.toString()}`, headers).then(responseItems).catch(() => []);
+}
+
+/** The cards CardTrader lists in an expansion: they hardly change, so they are kept for a week. */
+const BLUEPRINTS_TTL = 7 * 24 * HOUR;
+const BLUEPRINT_FIELDS = ['id', 'name', 'version', 'scryfall_id', 'card_market_ids', 'collector_number', 'rarity', 'fixed_properties', 'image_url', 'image'];
+
+async function loadBlueprints(expansionId: number, headers: Record<string, string>, fresh = false): Promise<{ list: ApiRecord[]; at: number }> {
+  const key = `cardtrader:blueprints:v1:${expansionId}`;
+  const stored = fresh ? undefined : await readCached<{ list: ApiRecord[]; at: number }>(key);
+  if (stored) return stored.data;
+  const items = responseItems(await requestList(`blueprints/export?expansion_id=${expansionId}`, headers));
+  // Only the fields the app reads, so the stored copy stays small.
+  const list = items.map((item) => Object.fromEntries(BLUEPRINT_FIELDS.filter((field) => item[field] != null).map((field) => [field, item[field]])));
+  const entry = { list, at: Date.now() };
+  if (list.length) await writeCached(key, entry, BLUEPRINTS_TTL);
+  return entry;
+}
+
+/** Up to this many cards of a set, their offers are asked one card at a time: small, quick answers. */
+const FEW_BLUEPRINTS = 12;
+
+/** Offers by blueprint: of the wanted ones only when they are few, otherwise of the whole expansion. */
+async function loadOffers(expansionId: number, blueprintIds: string[], headers: Record<string, string>): Promise<Map<string, ApiRecord[]>> {
+  const offers = new Map<string, ApiRecord[]>();
+  if (blueprintIds.length <= FEW_BLUEPRINTS) {
+    // A failed request leaves its blueprint out: that card is asked again next time.
+    await Promise.all(blueprintIds.map((id) => requestList(`marketplace/products?blueprint_id=${id}`, headers)
+      .then((payload) => { offers.set(id, responseItems(payload)); })
+      .catch(() => undefined)));
+    return offers;
   }
+  for (const id of blueprintIds) offers.set(id, []);
+  for (const product of responseItems(await requestList(`marketplace/products?expansion_id=${expansionId}`, headers))) {
+    offers.get(String(product.blueprint_id))?.push(product);
+  }
+  return offers;
 }
 
 /** CardTrader's id of each Lorcana card, from the catalog. */
@@ -165,7 +226,79 @@ async function lorcanaBlueprints(cards: BinderCard[]): Promise<Map<number, numbe
   }));
 }
 
+const propertiesOf = (product: ApiRecord) => (product.properties_hash ?? product.properties ?? {}) as ApiRecord;
+const ownNumber = (blueprint: ApiRecord) => propertyEnding(blueprint.fixed_properties, 'collector_number') ?? blueprint.collector_number;
+const ownRarity = (blueprint: ApiRecord) => propertyEnding(blueprint.fixed_properties, 'rarity') ?? blueprint.rarity;
+
+/** The card's number as CardTrader writes it, in a form that can be compared. */
+function numberTest(card: BinderCard): ((value: unknown) => boolean) | null {
+  if (!card.collectorNumber || card.game === 'onepiece') return null;
+  const keyOf = isTokenSet(card.setName) ? tokenNumberKey : numberKey;
+  // Riftbound: "OGN-066A/298" here, "066a" there.
+  const wanted = keyOf(card.game === 'riftbound' ? card.collectorNumber.replace(/^[A-Z]{2,3}-/, '') : card.collectorNumber);
+  return (value) => keyOf(value) === wanted;
+}
+
+type Candidates = {
+  blueprints: ApiRecord[];
+  /** True when the printing itself was found, not only the name of the card. */
+  sure: boolean;
+};
+
+/** The blueprints that can be this card, by what they say of themselves, before reading any offer. */
+function candidatesOf(card: BinderCard, blueprints: ApiRecord[], lorcanaId: number | undefined, onePiece: OnePieceMatch | undefined, expansionName: string): Candidates {
+  // Magic: the Scryfall id identifies the printing, but CardTrader links the English one, so an
+  // Italian copy falls back to name and collector number. Lorcana: the catalog gives CardTrader's own id.
+  const exact = card.source === 'scryfall' && card.externalId
+    ? blueprints.filter((blueprint) => blueprint.scryfall_id === card.externalId)
+    : lorcanaId !== undefined ? blueprints.filter((blueprint) => Number(blueprint.id) === lorcanaId) : [];
+  if (exact.length) return { blueprints: exact, sure: true };
+  if (card.game === 'onepiece') {
+    const found = onePieceBlueprints(card, blueprints, onePiece, expansionName);
+    return { blueprints: found, sure: found.length > 0 };
+  }
+  let found = blueprints.filter((blueprint) => nameMatches(blueprint, card));
+  const isNumber = numberTest(card);
+  const sure = !isNumber || found.some((blueprint) => { const own = ownNumber(blueprint); return own ? isNumber(own) : false; });
+  // Same name in several versions: those that declare another number or rarity are left out.
+  const narrow = (test: (blueprint: ApiRecord) => boolean) => {
+    const kept = found.filter(test);
+    if (kept.length) found = kept;
+  };
+  if (isNumber) narrow((blueprint) => { const own = ownNumber(blueprint); return !own || isNumber(own); });
+  if (card.rarity) {
+    const wanted = normalize(card.rarity);
+    narrow((blueprint) => { const own = normalize(ownRarity(blueprint)); return !own || own === wanted; });
+  }
+  // Same number and rarity in two artworks (Rarity Collection…): the version name tells them apart.
+  if (card.game === 'yugioh') {
+    const alternate = artOf(card.externalId) > 1;
+    narrow((blueprint) => looksAlternate(blueprint) === alternate);
+  }
+  return { blueprints: found, sure };
+}
+
+/** Blueprints that do not declare number or rarity, told apart by what their offers say. */
+function narrowByOffers(card: BinderCard, blueprints: ApiRecord[], offers: Map<string, ApiRecord[]>): ApiRecord[] {
+  if (blueprints.length < 2 || card.game === 'onepiece') return blueprints;
+  let found = blueprints;
+  const narrow = (own: (blueprint: ApiRecord) => unknown, suffix: string, test: (value: unknown) => boolean) => {
+    const kept = found.filter((blueprint) => own(blueprint)
+      ? test(own(blueprint))
+      : (offers.get(String(blueprint.id)) ?? []).some((product) => test(propertyEnding(propertiesOf(product), suffix))));
+    if (kept.length) found = kept;
+  };
+  const isNumber = numberTest(card);
+  if (isNumber) narrow(ownNumber, 'collector_number', isNumber);
+  if (card.rarity) {
+    const wanted = normalize(card.rarity);
+    narrow(ownRarity, 'rarity', (value) => normalize(value) === wanted);
+  }
+  return found;
+}
+
 export type CardTraderResult = {
+  /** By card id: null when there is no offer; a card still being searched is missing. */
   prices: Record<number, PriceMatch | null>;
   /**
    * Yu-Gi-Oh! pictures of the exact version (alternate artworks included), by card id. Only when one
@@ -174,139 +307,148 @@ export type CardTraderResult = {
   images: Record<number, string>;
 };
 
-export async function getCardTraderPrices(cards: BinderCard[]): Promise<CardTraderResult> {
-  const result: Record<number, PriceMatch | null> = Object.fromEntries(cards.map((card) => [card.id, null]));
+/**
+ * CardTrader's prices. `onProgress` gets the prices known so far: first the saved ones, also when they
+ * are being renewed, then the others as they arrive. `isActive` false stops the search.
+ */
+export async function getCardTraderPrices(
+  cards: BinderCard[],
+  onProgress?: (prices: Record<number, PriceMatch | null>) => void,
+  isActive: () => boolean = () => true,
+): Promise<CardTraderResult> {
+  const result: Record<number, PriceMatch | null> = {};
   const images: Record<number, string> = {};
+  const finish = () => {
+    for (const card of cards) result[card.id] ??= null;
+    return { prices: result, images };
+  };
   const token = await getCardTraderToken();
-  if (!token) return { prices: result, images };
+  if (!token) return finish();
   const headers = { Authorization: `Bearer ${token}` };
-  const catalog = await getCatalog(token);
-  const groups = new Map<number, BinderCard[]>();
-  const onePiece = await onePieceMatches(cards.filter((card) => card.game === 'onepiece'));
+  let told = 0;
+  const tell = (now = false) => {
+    if (!now && Date.now() - told < 700) return;
+    told = Date.now();
+    onProgress?.({ ...result });
+  };
 
-  for (const card of cards) {
-    if (!card.setName) continue;
-    const hit = await readCached<PriceMatch | null>(priceCacheKey(card));
+  const missing: BinderCard[] = [];
+  await Promise.all(cards.map(async (card) => {
+    if (!card.setName) { result[card.id] = null; return; }
+    const hit = (await readCached<StoredPrice>(priceCacheKey(card)))?.data;
     // Yu-Gi-Oh! also wants the picture: without a stored answer the set is read again.
     const image = card.game === 'yugioh' && card.externalId ? await readCached<string | null>(imageCacheKey(card)) : null;
     if (image?.data) images[card.id] = image.data;
-    if (hit && (card.game !== 'yugioh' || !card.externalId || image)) {
-      result[card.id] = hit.data;
-      continue;
-    }
-    const game = catalog.games.find((item) => gameMatches(card.game, item.name) || gameMatches(card.game, item.display_name));
-    const gameId = Number(game?.id);
-    if (!Number.isFinite(gameId)) continue;
-    const expansions = catalog.expansions.filter((item) => Number(item.game_id) === gameId);
-    const expansion = (card.game === 'onepiece' ? onePieceExpansion(expansions, onePiece.get(card.id)?.setCode, card.collectorNumber) : undefined)
-      ?? findExpansion(expansions, card.setName);
-    const expansionId = Number(expansion?.id);
-    if (!Number.isFinite(expansionId)) continue;
-    groups.set(expansionId, [...(groups.get(expansionId) ?? []), card]);
-  }
+    if (hit) result[card.id] = hit.match;
+    const fresh = hit && Date.now() - hit.at < (hit.match ? PRICE_TTL : NO_OFFER_TTL);
+    if (!fresh || (card.game === 'yugioh' && card.externalId && !image)) missing.push(card);
+  }));
+  tell(true);
+  if (!missing.length) return finish();
 
-  const lorcanaIds = await lorcanaBlueprints(cards);
-  // Each expansion is a large download: two at a time, within CardTrader's rate limits.
-  await inBatches([...groups.entries()], 2, async ([expansionId, expansionCards]) => {
-    try {
-      const [blueprintsResponse, productsResponse] = await Promise.all([
-        requestList(`blueprints/export?expansion_id=${expansionId}`, headers),
-        requestList(`marketplace/products?expansion_id=${expansionId}`, headers),
-      ]);
-      if (!blueprintsResponse.ok || !productsResponse.ok) return;
-      const [blueprintsPayload, productsPayload] = await Promise.all([blueprintsResponse.json(), productsResponse.json()]);
-      const blueprints = responseItems(blueprintsPayload);
-      const productMap = productsPayload && typeof productsPayload === 'object' && !Array.isArray(productsPayload)
-        ? productsPayload as ApiRecord
-        : {};
-      const blueprintById = new Map(blueprints.map((blueprint) => [String(blueprint.id), blueprint]));
-      // Products grouped by blueprint once, instead of scanning all offers for every card.
-      const productsByBlueprint = new Map<string, ApiRecord[]>();
-      const hasMap = Object.values(productMap).some(Array.isArray);
-      if (!hasMap) {
-        for (const product of responseItems(productsPayload)) {
-          const id = String(product.blueprint_id);
-          productsByBlueprint.set(id, [...(productsByBlueprint.get(id) ?? []), product]);
-        }
-      }
-      const productsOf = (blueprintId: string) => {
-        const listed = productMap[blueprintId];
-        return Array.isArray(listed) ? listed as ApiRecord[] : productsByBlueprint.get(blueprintId) ?? [];
-      };
+  const [catalog, onePiece, lorcanaIds, market] = await Promise.all([
+    getCatalog(token),
+    onePieceMatches(missing.filter((card) => card.game === 'onepiece')),
+    lorcanaBlueprints(missing),
+    // Reference for spotting offers out of the market (cached, Magic only).
+    getCardmarketPrices(missing.filter((card) => card.game === 'magic')).catch(() => ({} as Awaited<ReturnType<typeof getCardmarketPrices>>)),
+  ]);
 
-      const propertiesOf = (product: ApiRecord) => (product.properties_hash ?? product.properties ?? {}) as ApiRecord;
-      /** Keeps the blueprints that match, unless none does (then the filter is not informative). */
-      const narrow = (ids: string[], test: (blueprint: ApiRecord | undefined, products: ApiRecord[]) => boolean) => {
-        const kept = ids.filter((id) => test(blueprintById.get(id), productsOf(id)));
-        return kept.length ? kept : ids;
-      };
+  const byGame = new Map<string, ApiRecord[]>();
+  const expansionsOfGame = (gameId: string) => {
+    const known = byGame.get(gameId);
+    if (known) return known;
+    const id = Number(catalog.games.find((item) => gameMatches(gameId, item.name) || gameMatches(gameId, item.display_name))?.id);
+    const list = catalog.expansions.filter((item) => Number(item.game_id) === id);
+    byGame.set(gameId, list);
+    return list;
+  };
 
-      // Reference for spotting offers out of the market (cached, Magic only).
-      const market = await getCardmarketPrices(expansionCards.filter((card) => card.game === 'magic'));
-
-      for (const card of expansionCards) {
-        // Magic: the Scryfall id identifies the printing, but CardTrader links the English one, so an
-        // Italian copy falls back to name and collector number.
-        const exact = card.source === 'scryfall' && card.externalId
-          ? blueprints.filter((blueprint) => blueprint.scryfall_id === card.externalId)
-          // Lorcana: the catalog gives CardTrader's own id of the printing.
-          : lorcanaIds.has(card.id) ? blueprints.filter((blueprint) => Number(blueprint.id) === lorcanaIds.get(card.id)) : [];
-        let blueprintIds = (exact.length ? exact
-          : card.game === 'onepiece' ? onePieceBlueprints(card, blueprints, onePiece.get(card.id))
-            : blueprints.filter((blueprint) => nameMatches(blueprint, card)))
-          .map((blueprint) => String(blueprint.id));
-        // Same name in several versions (alternate art, promos, rarities): narrow down by number, then rarity.
-        if (blueprintIds.length > 1 && card.collectorNumber && card.game !== 'onepiece') {
-          const keyOf = isTokenSet(card.setName) ? tokenNumberKey : numberKey;
-          // Riftbound: "OGN-066A/298" here, "066a" there.
-          const wanted = keyOf(card.game === 'riftbound' ? card.collectorNumber.replace(/^[A-Z]{2,3}-/, '') : card.collectorNumber);
-          blueprintIds = narrow(blueprintIds, (blueprint, products) => {
-            const own = keyOf(propertyEnding(blueprint?.fixed_properties, 'collector_number') ?? blueprint?.collector_number);
-            if (own) return own === wanted;
-            return products.some((product) => keyOf(propertyEnding(propertiesOf(product), 'collector_number')) === wanted);
-          });
-        }
-        if (blueprintIds.length > 1 && card.rarity && card.game !== 'onepiece') {
-          const wanted = normalize(card.rarity);
-          blueprintIds = narrow(blueprintIds, (blueprint, products) => {
-            const own = normalize(propertyEnding(blueprint?.fixed_properties, 'rarity') ?? blueprint?.rarity);
-            if (own) return own === wanted;
-            return products.some((product) => normalize(propertyEnding(propertiesOf(product), 'rarity')) === wanted);
-          });
-        }
-        // Same number and rarity in two artworks (Rarity Collection…): the version name tells them apart.
-        if (card.game === 'yugioh' && blueprintIds.length > 1) {
-          const alternate = artOf(card.externalId) > 1;
-          const byArt = blueprintIds.filter((id) => looksAlternate(blueprintById.get(id)) === alternate);
-          if (byArt.length) blueprintIds = byArt;
-        }
-        const offers = blueprintIds.flatMap(productsOf);
-        result[card.id] = closestOffer(card, offers);
-        // Suspiciously dear: the list of the whole set may miss offers, so ask for this card alone.
-        const first = result[card.id];
-        if (first && card.game === 'onepiece' && blueprintIds.length > 1) {
-          result[card.id] = { ...first, exact: false, differences: [...first.differences, 'versione stimata'] };
-        }
-        if (first && farAboveMarket(card, first.price, market[card.id])) {
-          for (const id of blueprintIds) offers.push(...await blueprintOffers(id, card, headers));
-          result[card.id] = closestOffer(card, offers);
-        }
-        await writeCached(priceCacheKey(card), result[card.id], PRICE_TTL);
-        if (card.game === 'yugioh' && card.externalId) {
-          // Only an unambiguous match: a wrong picture is worse than the usual one.
-          // The blueprint must also agree on the artwork, alternate or not.
-          const only = blueprintIds.length === 1 ? blueprintById.get(blueprintIds[0]) : undefined;
-          const picture = only && looksAlternate(only) === artOf(card.externalId) > 1 ? blueprintImage(only) : null;
-          if (picture) images[card.id] = picture;
-          await writeCached(imageCacheKey(card), picture, IMAGE_TTL);
-        }
-      }
-    } catch {
-      // One unavailable expansion should not discard prices from the others.
-    }
+  /** A card to search, with the expansions left and the best found so far by name only. */
+  type Search = { card: BinderCard; expansions: number[]; weak?: { expansionId: number; blueprints: ApiRecord[] } };
+  let searches: Search[] = missing.map((card) => {
+    const list = expansionsOfGame(card.game);
+    const coded = card.game === 'onepiece' ? onePieceExpansion(list, onePiece.get(card.id)?.setCode, card.collectorNumber) : undefined;
+    const promos = card.game === 'onepiece' ? onePiecePromoExpansions(list, card) : [];
+    const found = coded ? [coded] : promos.length ? promos : expansionsFor(card.game, list, card.setName as string);
+    return { card, expansions: found.map((item) => Number(item.id)).filter(Number.isFinite) };
   });
 
-  return { prices: result, images };
+  const priceCards = async (expansionId: number, wanted: { card: BinderCard; blueprints: ApiRecord[]; sure: boolean }[]) => {
+    const ids = [...new Set(wanted.flatMap((item) => item.blueprints.map((blueprint) => String(blueprint.id))))];
+    const offersById = await loadOffers(expansionId, ids, headers);
+    for (const { card, blueprints, sure } of wanted) {
+      if (blueprints.some((blueprint) => !offersById.has(String(blueprint.id)))) continue;
+      const kept = narrowByOffers(card, blueprints, offersById);
+      const offers = kept.flatMap((blueprint) => offersById.get(String(blueprint.id)) ?? []);
+      let match = closestOffer(card, offers);
+      // Suspiciously dear: the list of the whole set may miss offers, so ask for this card alone.
+      if (match && farAboveMarket(card, match.price, market[card.id])) {
+        for (const blueprint of kept) offers.push(...await blueprintOffers(String(blueprint.id), card, headers));
+        match = closestOffer(card, offers);
+      }
+      if (match && kept.length > 1 && (card.game === 'onepiece' || (card.game === 'magic' && !sure))) {
+        match = { ...match, exact: false, differences: [...match.differences, 'versione stimata'] };
+      }
+      result[card.id] = match;
+      await writeCached<StoredPrice>(priceCacheKey(card), { match, at: Date.now() }, PRICE_KEEP);
+      if (card.game === 'yugioh' && card.externalId) {
+        // Only an unambiguous match: a wrong picture is worse than the usual one.
+        // The blueprint must also agree on the artwork, alternate or not.
+        const only = kept.length === 1 ? kept[0] : undefined;
+        const picture = only && looksAlternate(only) === artOf(card.externalId) > 1 ? blueprintImage(only) : null;
+        if (picture) images[card.id] = picture;
+        await writeCached(imageCacheKey(card), picture, IMAGE_TTL);
+      }
+    }
+    tell();
+  };
+
+  // Each card is searched in its first expansion; those not found there go on to the next one.
+  while (searches.length && isActive()) {
+    const groups = new Map<number, Search[]>();
+    for (const search of searches) {
+      const id = search.expansions[0];
+      if (id !== undefined) groups.set(id, [...(groups.get(id) ?? []), search]);
+    }
+    const next: Search[] = [];
+    // One unavailable expansion does not discard the prices of the others.
+    await inBatches([...groups.entries()], 4, async ([expansionId, group]) => {
+      if (!isActive()) return;
+      const expansionName = String(catalog.expansions.find((item) => Number(item.id) === expansionId)?.name ?? '');
+      let stored = await loadBlueprints(expansionId, headers);
+      const look = () => group.map((search) => ({ search, found: candidatesOf(search.card, stored.list, lorcanaIds.get(search.card.id), onePiece.get(search.card.id), expansionName) }));
+      let looked = look();
+      // A card missing from an old copy may have been added since.
+      if (looked.some(({ found }) => !found.blueprints.length) && Date.now() - stored.at > PRICE_TTL) {
+        stored = await loadBlueprints(expansionId, headers, true).catch(() => stored);
+        looked = look();
+      }
+      const wanted: Parameters<typeof priceCards>[1] = [];
+      for (const { search, found } of looked) {
+        const rest = search.expansions.slice(1);
+        const weak = search.weak ?? (found.blueprints.length ? { expansionId, blueprints: found.blueprints } : undefined);
+        if (found.sure && found.blueprints.length) wanted.push({ card: search.card, ...found });
+        else if (rest.length) next.push({ card: search.card, expansions: rest, weak });
+        else if (weak?.expansionId === expansionId) wanted.push({ card: search.card, blueprints: weak.blueprints, sure: false });
+        else if (weak) next.push({ card: search.card, expansions: [], weak });
+        else {
+          // Not on CardTrader, as far as we know: asked again after a few hours.
+          result[search.card.id] = null;
+          await writeCached<StoredPrice>(priceCacheKey(search.card), { match: null, at: Date.now() }, PRICE_KEEP);
+        }
+      }
+      if (wanted.length) await priceCards(expansionId, wanted);
+    });
+    // Found by name only, in an expansion already passed.
+    const late = new Map<number, Search[]>();
+    for (const search of next) if (!search.expansions.length && search.weak) late.set(search.weak.expansionId, [...(late.get(search.weak.expansionId) ?? []), search]);
+    if (isActive()) {
+      await inBatches([...late.entries()], 4, ([expansionId, group]) => priceCards(expansionId, group.map(({ card, weak }) => ({ card, blueprints: weak?.blueprints ?? [], sure: false }))));
+    }
+    searches = next.filter((search) => search.expansions.length);
+  }
+  return finish();
 }
 
 export async function verifyCardTraderToken(token: string): Promise<{ ok: true } | { ok: false; message: string }> {

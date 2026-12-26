@@ -59,7 +59,7 @@ export const isDonName = (name: string | undefined | null) => /^DON!!/i.test(nam
 export function sameDon(offered: string, card: { name: string; nameEn?: string | null }): boolean {
   if (!isDonName(offered.trim())) return false;
   const words = (value: string) => value.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase()
-    .replace(/don!!/g, ' ').replace(/[^a-z0-9]+/g, ' ').replace(/\b(card|normale)\b/g, ' ').split(' ').filter(Boolean).sort().join(' ');
+    .replace(/don!!/g, ' ').replace(/non-?\s?foil/g, ' ').replace(/[^a-z0-9]+/g, ' ').replace(/\b(card|normale)\b/g, ' ').split(' ').filter(Boolean).sort().join(' ');
   return words(offered) === words(card.name);
 }
 
