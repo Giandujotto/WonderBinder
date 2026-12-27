@@ -115,3 +115,26 @@ it('does not remember a failed request as "no price"', async () => {
   broken = null;
   expect((await load()([card(1)])).prices[1]?.price).toBe(1.1);
 });
+
+it('asks again by hand before the day is over, keeping the old price when it fails', async () => {
+  const renewal = () => ({ maxAge: 600e3, asked: 0, failed: 0 });
+  await load()([card(1)]);
+  const now = Date.now();
+  requests = [];
+  const recent = renewal();
+  await load()([card(1)], undefined, undefined, recent);
+  expect([recent, requests]).toEqual([{ maxAge: 600e3, asked: 0, failed: 0 }, []]);
+  const clock = jest.spyOn(Date, 'now').mockReturnValue(now + 3600e3);
+  broken = /marketplace/;
+  const failed = renewal();
+  expect((await load()([card(1)], undefined, undefined, failed)).prices[1]?.price).toBe(1.1);
+  expect(failed).toMatchObject({ asked: 1, failed: 1 });
+  broken = null;
+  requests = [];
+  const done = renewal();
+  // A set CardTrader does not have is not a failure.
+  await load()([card(1), card(2, { setName: 'Unknown to them' })], undefined, undefined, done);
+  expect(done).toMatchObject({ asked: 2, failed: 0 });
+  expect(requests).toContain('marketplace/products?blueprint_id=11');
+  clock.mockRestore();
+});

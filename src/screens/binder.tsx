@@ -11,7 +11,7 @@ import { useSetMarks, withCode } from '../catalog/setMarks';
 import { EmptyBinder, GridCard, ListCard, type ShownCard } from '../components/binder/BinderCards';
 import { FilterMenu, FilterRow } from '../components/binder/BinderFilters';
 
-import { shownPrice, useBinderPrices, type PriceSource, type ShownPrice } from './binderPrices';
+import { shownPrice, useBinderPrices, type PriceSource, type ReloadOutcome, type ShownPrice } from './binderPrices';
 import { GroupCardPicker } from '../components/GroupCardPicker';
 import { AddToGroupPanel, GroupBar, groupLabel, SectionBar } from '../components/Groups';
 import {
@@ -48,6 +48,12 @@ const naturalCompare = (a: string | null | undefined, b: string | null | undefin
   if (!a) return b ? 1 : 0; // empty values last
   if (!b) return -1;
   return a.localeCompare(b, 'it', { numeric: true, sensitivity: 'base' });
+};
+const RELOAD_NOTICES: Record<ReloadOutcome, string> = {
+  updated: 'Prezzi aggiornati',
+  recent: 'Prezzi già aggiornati da pochi minuti',
+  partial: 'Alcuni prezzi non sono arrivati: per quelli restano i precedenti',
+  failed: 'Prezzi non aggiornati: restano i precedenti. Controlla la connessione e riprova',
 };
 const PRICE_SOURCE_KEY = 'settings:priceSource';
 
@@ -238,7 +244,7 @@ export default function BinderScreen() {
 
   const activeFilters = [rarity, expansion, color, cardType, family, ...Object.values(gameFilters)].filter((value) => value !== 'all').length;
 
-  const { prices, marketPrices, hasCardTrader } = useBinderPrices(db, everyCard, setEveryCard);
+  const { prices, marketPrices, hasCardTrader, reload, reloading, searching } = useBinderPrices(db, everyCard, setEveryCard);
   const source: PriceSource = priceSource === 'cardtrader' && hasCardTrader ? 'cardtrader' : 'cardmarket';
   // One price object per card, kept while the prices do not change: the memoized tiles stay as they are.
   const priceMap = useMemo(() => new Map<number, ShownPrice | undefined>(cards.map((card) => [card.id, shownPrice(source, card, marketPrices, prices)])), [cards, source, marketPrices, prices]);
@@ -278,6 +284,12 @@ export default function BinderScreen() {
       router.push('/cardtrader');
     },
   );
+  /** Prices are already on their way: nothing to ask again. */
+  const loadingPrices = reloading || !loadedPrices || (source === 'cardtrader' && searching);
+  const reloadPrices = async () => {
+    if (loadingPrices) return;
+    showNotice(RELOAD_NOTICES[await reload(source, cards)]);
+  };
   const sourceLabel = source === 'cardtrader' ? 'CardTrader' : 'Cardmarket';
 
   const sorted = useMemo(() => {
@@ -431,6 +443,7 @@ export default function BinderScreen() {
             <Text style={type.caption}>Prezzi da</Text>
             <Chip label="Cardmarket" active={source === 'cardmarket'} color={game.color} onPress={() => choosePriceSource('cardmarket')} />
             <Chip label="CardTrader" active={source === 'cardtrader'} color={game.color} onPress={hasCardTrader ? () => choosePriceSource('cardtrader') : askForToken} />
+            {cards.length > 0 && <Chip label={loadingPrices ? 'Aggiorno…' : '↻ Aggiorna'} active={false} onPress={() => void reloadPrices()} />}
           </View>
         )}
         <Pressable

@@ -78,7 +78,7 @@ Con un token personale CardTrader (Impostazioni ⚙ nella home) i raccoglitori m
 
 Per Yu-Gi-Oh! CardTrader dà anche l’immagine della versione esatta, comprese le arti alternative: la carta nel raccoglitore la usa solo quando un solo blueprint corrisponde a set, numero, rarità e illustrazione; altrimenti resta l’immagine di YGOPRODeck.
 
-I prezzi restano salvati sul telefono (24 ore, una voce per carta; quelli CardTrader più vecchi restano visibili fino a un mese mentre arrivano i nuovi): aggiungendo una carta si scarica solo il suo prezzo, e CardTrader scarica al massimo due espansioni alla volta.
+I prezzi restano salvati sul telefono (24 ore, una voce per carta; quelli CardTrader più vecchi restano visibili fino a un mese mentre arrivano i nuovi): aggiungendo una carta si scarica solo il suo prezzo. Il tasto “↻ Aggiorna” del raccoglitore richiede subito quelli delle carte aperte (raccoglitore, deck o gruppo) dalla fonte scelta, tranne quelli letti da meno di 10 minuti; se la richiesta non riesce restano i precedenti. CardTrader scarica al massimo due espansioni alla volta.
 
 ## Verifiche
 

@@ -1,7 +1,7 @@
 import { Platform } from 'react-native';
 import * as SecureStore from 'expo-secure-store';
 import type { BinderCard } from '../db/cards';
-import { cached, inBatches, readCached, writeCached } from './cache';
+import { cached, inBatches, readCached, writeCached, type Renewal } from './cache';
 import { getCardmarketPrices, onePieceMatches } from './cardmarket';
 import { loadLorcana } from './lorcana';
 import { onePieceBlueprints, onePieceExpansion, onePiecePromoExpansions, type OnePieceMatch } from './onepieceOffers';
@@ -307,13 +307,16 @@ export type CardTraderResult = {
 
 /**
  * CardTrader's prices. `onProgress` gets the prices known so far: first the saved ones, also when they
- * are being renewed, then the others as they arrive. `isActive` false stops the search.
+ * are being renewed, then the others as they arrive. `isActive` false stops the search. With `renewal`
+ * the prices of the day are asked again too.
  */
 export async function getCardTraderPrices(
   cards: BinderCard[],
   onProgress?: (prices: Record<number, PriceMatch | null>) => void,
   isActive: () => boolean = () => true,
+  renewal?: Renewal,
 ): Promise<CardTraderResult> {
+  const maxAge = renewal?.maxAge ?? PRICE_TTL;
   const result: Record<number, PriceMatch | null> = {};
   const images: Record<number, string> = {};
   const finish = () => {
@@ -338,11 +341,14 @@ export async function getCardTraderPrices(
     const image = card.game === 'yugioh' && card.externalId ? await readCached<string | null>(imageCacheKey(card)) : null;
     if (image?.data) images[card.id] = image.data;
     if (hit) result[card.id] = hit.match;
-    const fresh = hit && Date.now() - hit.at < PRICE_TTL;
+    const fresh = hit && Date.now() - hit.at < maxAge;
     if (!fresh || (card.game === 'yugioh' && card.externalId && !image)) missing.push(card);
   }));
   tell(true);
   if (!missing.length) return finish();
+  /** Cards with a new answer, "no offer" included. */
+  const answered = new Set<number>();
+  if (renewal) renewal.asked += missing.length;
 
   const [catalog, onePiece, lorcanaIds, market] = await Promise.all([
     getCatalog(token),
@@ -372,6 +378,9 @@ export async function getCardTraderPrices(
     return { card, expansions: found.map((item) => Number(item.id)).filter(Number.isFinite) };
   });
 
+  // A set CardTrader does not have is not a failure.
+  const searched = searches.filter((search) => search.expansions.length).map((search) => search.card.id);
+
   const priceCards = async (expansionId: number, wanted: { card: BinderCard; blueprints: ApiRecord[]; sure: boolean }[]) => {
     const ids = [...new Set(wanted.flatMap((item) => item.blueprints.map((blueprint) => String(blueprint.id))))];
     const offersById = await loadOffers(expansionId, ids, headers);
@@ -389,6 +398,7 @@ export async function getCardTraderPrices(
         match = { ...match, exact: false, differences: [...match.differences, 'versione stimata'] };
       }
       result[card.id] = match;
+      answered.add(card.id);
       await writeCached<StoredPrice>(priceCacheKey(card), { match, at: Date.now() }, PRICE_KEEP);
       if (card.game === 'yugioh' && card.externalId) {
         // Only an unambiguous match: a wrong picture is worse than the usual one.
@@ -418,7 +428,7 @@ export async function getCardTraderPrices(
       const look = () => group.map((search) => ({ search, found: candidatesOf(search.card, stored.list, lorcanaIds.get(search.card.id), onePiece.get(search.card.id), expansionName) }));
       let looked = look();
       // A card missing from an old copy may have been added since.
-      if (looked.some(({ found }) => !found.blueprints.length) && Date.now() - stored.at > PRICE_TTL) {
+      if (looked.some(({ found }) => !found.blueprints.length) && Date.now() - stored.at > maxAge) {
         stored = await loadBlueprints(expansionId, headers, true).catch(() => stored);
         looked = look();
       }
@@ -433,6 +443,7 @@ export async function getCardTraderPrices(
         else {
           // Not on CardTrader, as far as we know: asked again after a day.
           result[search.card.id] = null;
+          answered.add(search.card.id);
           await writeCached<StoredPrice>(priceCacheKey(search.card), { match: null, at: Date.now() }, PRICE_KEEP);
         }
       }
@@ -446,6 +457,7 @@ export async function getCardTraderPrices(
     }
     searches = next.filter((search) => search.expansions.length);
   }
+  if (renewal) renewal.failed += searched.filter((id) => !answered.has(id)).length;
   return finish();
 }
 

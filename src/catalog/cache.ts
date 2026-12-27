@@ -4,17 +4,23 @@ const DAY = 24 * 60 * 60 * 1000;
 type Entry<T> = { expiresAt: number; data: T };
 const memory = new Map<string, Entry<unknown>>();
 
+/**
+ * Prices asked again by hand, before they expire: copies older than `maxAge` are read again, and stay
+ * in use when that fails. Counts how many were asked and how many of those could not be read.
+ */
+export type Renewal = { maxAge: number; asked: number; failed: number };
+
 /** A fresh cached value (memory first, then device storage), or undefined. */
-export async function readCached<T>(key: string): Promise<{ data: T } | undefined> {
+export async function readCached<T>(key: string): Promise<Entry<T> | undefined> {
   const hit = memory.get(key) as Entry<T> | undefined;
-  if (hit && hit.expiresAt > Date.now()) return { data: hit.data };
+  if (hit && hit.expiresAt > Date.now()) return hit;
   try {
     const stored = await Storage.getItem(`catalog:${key}`);
     if (stored) {
       const entry = JSON.parse(stored) as Entry<T>;
       if (entry.expiresAt > Date.now()) {
         memory.set(key, entry);
-        return { data: entry.data };
+        return entry;
       }
     }
   } catch {
@@ -33,14 +39,25 @@ export async function writeCached<T>(key: string, data: T, ttl = DAY): Promise<v
   }
 }
 
+/** Whether a copy stored for `ttl` is too old for a renewal asked by hand. */
+const tooOld = (entry: Entry<unknown>, ttl: number, renewal?: Renewal) => renewal !== undefined && Date.now() - (entry.expiresAt - ttl) >= renewal.maxAge;
+
 /**
  * Returns a cached value or loads and stores a fresh one.
  * Catalog responses change rarely, so a day keeps the app fast and polite to free APIs.
  */
-export async function cached<T>(key: string, load: () => Promise<T>, ttl = DAY): Promise<T> {
+export async function cached<T>(key: string, load: () => Promise<T>, ttl = DAY, renewal?: Renewal): Promise<T> {
   const hit = await readCached<T>(key);
-  if (hit) return hit.data;
-  const data = await load();
+  if (hit && !tooOld(hit, ttl, renewal)) return hit.data;
+  if (renewal) renewal.asked++;
+  let data: T;
+  try {
+    data = await load();
+  } catch (error) {
+    if (renewal) renewal.failed++;
+    if (!hit) throw error;
+    return hit.data;
+  }
   await writeCached(key, data, ttl);
   return data;
 }
@@ -97,19 +114,22 @@ export async function cachedEach<T>(
   ids: string[],
   load: (missing: string[]) => Promise<Record<string, T>>,
   ttl = DAY,
+  renewal?: Renewal,
 ): Promise<Record<string, T | null>> {
   const result: Record<string, T | null> = {};
   const missing: string[] = [];
   for (const id of new Set(ids)) {
     const hit = await readCached<T | null>(`${prefix}:${id}`);
     if (hit) result[id] = hit.data;
-    else missing.push(id);
+    if (!hit || tooOld(hit, ttl, renewal)) missing.push(id);
   }
   if (missing.length) {
+    if (renewal) renewal.asked += missing.length;
     let loaded: Record<string, T>;
     try {
       loaded = await load(missing);
     } catch (error) {
+      if (renewal) renewal.failed += missing.length;
       if (!Object.keys(result).length) throw error;
       return result;
     }

@@ -41,3 +41,27 @@ describe('one entry per card', () => {
     await expect(cachedEach('p', ['c'], offline)).rejects.toThrow('offline');
   });
 });
+
+describe('prices asked again by hand', () => {
+  beforeEach(() => { mockStore.clear(); });
+  const offline = async () => { throw new Error('offline'); };
+  it('reads them again only when old enough, and keeps them when it cannot', async () => {
+    const { cached, cachedEach } = start();
+    await cached('g', async () => 'old');
+    await cachedEach('p', ['a'], async () => ({ a: 1 }));
+    const recent = { maxAge: 60000, asked: 0, failed: 0 };
+    expect(await cached('g', offline, undefined, recent)).toBe('old');
+    expect(await cachedEach('p', ['a'], offline, undefined, recent)).toEqual({ a: 1 });
+    expect(recent).toMatchObject({ asked: 0, failed: 0 });
+    const failed = { maxAge: 0, asked: 0, failed: 0 };
+    expect(await cached('g', offline, undefined, failed)).toBe('old');
+    expect(await cachedEach('p', ['a'], offline, undefined, failed)).toEqual({ a: 1 });
+    expect(failed).toMatchObject({ asked: 2, failed: 2 });
+    const done = { maxAge: 0, asked: 0, failed: 0 };
+    expect(await cached('g', async () => 'new', undefined, done)).toBe('new');
+    expect(await cachedEach('p', ['a'], async () => ({ a: 2 }), undefined, done)).toEqual({ a: 2 });
+    expect(done).toMatchObject({ asked: 2, failed: 0 });
+    // The new ones are the ones saved.
+    expect(await start().cached('g', offline)).toBe('new');
+  });
+});
