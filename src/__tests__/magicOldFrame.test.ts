@@ -1,6 +1,6 @@
 import { describe, expect, it, jest } from '@jest/globals';
 import type { CatalogCard } from '../catalog/types';
-import type { ScanRead } from '../scanner/ocr';
+import { areaInImage, isInArea, type ScanRead } from '../scanner/ocr';
 
 const mockCard = (name: string, setCode: string, collectorNumber: string, setReleasedAt = '2024-01-12', extra: Partial<CatalogCard> = {}): CatalogCard => ({
   game: 'magic', externalId: `${setCode}-${collectorNumber}-${extra.language ?? 'en'}`, name, nameEn: name, language: 'en', setCode, collectorNumber, setReleasedAt, ...extra,
@@ -14,7 +14,7 @@ jest.mock('../catalog/scryfall', () => ({
   scryfallPrinting: async (set: string, number: string, lang: string) => (set === 'USG' && lang === 'it' ? mockCard('Abbondanza', 'USG', number, '1998-10-12', { language: 'it', nameEn: 'Abundance', nameIt: 'Abbondanza' }) : null),
   scryfallByNumber: async (number: string) => ({
     448: [{ card: mockCard('Aetherize', 'RVR', '448'), artist: 'Alexandre Honoré' }, { card: mockCard('Ambitious Farmhand', 'INR', '448'), artist: 'Bryan Sola' }],
-    229: [{ card: mockCard('Abundance', 'USG', '229', '1998-10-12'), artist: 'Rebecca Guay' }, { card: mockCard('Ancestral Mask', 'MMQ', '229', '1999-10-04'), artist: 'Massimiliano Frezzato' }],
+    229: [{ card: mockCard('Abundance', 'USG', '229', '1998-10-12'), artist: 'Rebecca Guay' }, { card: mockCard('Abbondanza', 'USG', '229', '1998-10-12', { language: 'it', nameEn: 'Abundance', nameIt: 'Abbondanza' }), artist: 'Rebecca Guay', text: 'Se stai per pescare una carta, puoi invece scegliere terra o non terra e rivelare carte dal tuo grimorio.' }, { card: mockCard('Ancestral Mask', 'MMQ', '229', '1999-10-04'), artist: 'Massimiliano Frezzato' }],
     143: [{ card: mockCard('Megrim', '8ED', '143'), artist: 'Same Artist' }, { card: mockCard('Spellbinder', 'DST', '143'), artist: 'Same Artist' }],
   } as Record<string, unknown>)[number] ?? [],
   scryfallFuzzyName: async (name: string) => (/aladdin/i.test(name) ? mockCard("Aladdin's Lamp", 'ME4', '183', '2011-01-10') : null),
@@ -58,6 +58,9 @@ describe('scanning old and retro frames', () => {
   it('recognizes an Italian copy', async () => {
     expect(await scan('Abbondanza', 'Illus. Rebecca Guay', '©1993-1998 Wizards of the Coast, Inc. 229/350')).toMatchObject({ language: 'it', confirm: false, card: { nameIt: 'Abbondanza', setCode: 'USG' } });
   });
+  it('recognizes a card from its rules text when name and artist are unreadable', async () => {
+    expect(await scan('Ahhnndcnzc', 'Se stai per pescare una carta, puoi invece', 'scegliere terra o non terra e rivelare carte', '©1993-1998 Wizards of the Coast, Inc. 229/350')).toMatchObject({ language: 'it', card: { nameIt: 'Abbondanza', setCode: 'USG' } });
+  });
   it('gives nothing when two cards fit equally or none does', async () => {
     expect((await scan('xqzzt', 'Same Artist', '© 1993-2003 Wizards of the Coast, Inc. 143/306')).kind).toBe('query');
     expect((await scan('xqzzt', 'Illus. Nobody Known', '© 2024 Wizards of the Coast 448')).kind).toBe('query');
@@ -67,5 +70,18 @@ describe('scanning old and retro frames', () => {
   });
   it('before the numbers, takes the set of the year, as a guess', async () => {
     expect(await scan("Aladdin's Lamp", 'Illus. Mark Tedin', '© 1995 Wizards of the Coast, Inc. All rights reserved.')).toMatchObject({ guessed: true, checkVersion: false, card: { setCode: '4ED' } });
+  });
+});
+
+describe('text around the frame', () => {
+  const screen = { width: 360, height: 800 };
+  const image = { width: 1440, height: 1920 };
+  const area = areaInImage({ left: 65, top: 150, right: 295, bottom: 472 }, screen, image);
+  // The image fills the height: 2.4 pixels a point, cut at the sides.
+  const at = (x: number, y: number) => isInArea(720 + (x - 180) * 2.4, y * 2.4, area);
+  it('keeps the card in the frame, a little larger too, and leaves out the ones beside it', () => {
+    expect([at(180, 160), at(80, 465), at(80, 500), at(290, 465)]).toEqual([true, true, true, true]);
+    expect([at(180, 110), at(30, 300), at(340, 300), at(180, 530)]).toEqual([false, false, false, false]);
+    expect(isInArea(0, 0, null)).toBe(true);
   });
 });

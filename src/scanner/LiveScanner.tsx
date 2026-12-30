@@ -5,7 +5,7 @@ import type { Text } from 'react-native-vision-camera-ocr-plus';
 // Not re-exported by the package index; its hook would throw during render if ML Kit fails.
 import { createTextRecognitionPlugin } from 'react-native-vision-camera-ocr-plus/src/scanText';
 import { scheduleOnRN } from 'react-native-worklets';
-import type { OcrLine, ScanRead } from './ocr';
+import { areaInImage, isInArea, type Area, type OcrLine, type ScanRead } from './ocr';
 import { readStarPatch } from './star';
 
 /**
@@ -28,8 +28,9 @@ export function useScannerPermission() {
   return { granted: hasPermission, refused, request };
 }
 
-function toLines(text: Text): OcrLine[] {
-  return text.blocks.flatMap((block) => block.lines.map((line) => ({
+/** The lines inside the area: the cards around the one in the frame are left out. */
+function toLines(text: Text, area: Area | null): OcrLine[] {
+  return text.blocks.flatMap((block) => block.lines.filter((line) => isInArea(line.lineFrame.boundingCenterX, line.lineFrame.boundingCenterY, area)).map((line) => ({
     text: line.lineText.trim(),
     // From the centre: the plugin's x and y are not the top-left corner on Android.
     top: line.lineFrame.boundingCenterY - line.lineFrame.height / 2,
@@ -42,12 +43,14 @@ function toLines(text: Text): OcrLine[] {
  * The camera preview, read continuously: ML Kit reads the text of the live frames on the device,
  * with no photo taken or saved, and `onRead` receives the lines a few times a second.
  */
-export function LiveScanner({ active, torch, zoomStep, findStar, onRead, onReady, onUnavailable }: {
+export function LiveScanner({ active, torch, zoomStep, findStar, frameArea, onRead, onReady, onUnavailable }: {
   active: boolean;
   torch: boolean;
   zoomStep: number;
   /** One Piece: also look for the star of alternate arts next to the code. */
   findStar?: boolean;
+  /** The frame drawn over the preview, and the size of the preview: only the text in it is read. */
+  frameArea: { frame: Area; screen: { width: number; height: number } } | null;
   onRead: (read: ScanRead) => void;
   onReady?: () => void;
   /** Called when text recognition cannot start (always in the browser). */
@@ -68,7 +71,7 @@ export function LiveScanner({ active, torch, zoomStep, findStar, onRead, onReady
   const scanText = plugin?.scanText;
   useEffect(() => { if (!plugin) onUnavailable?.(); }, [plugin, onUnavailable]);
 
-  const deliver = useCallback((text: Text, star: number[] | null) => onRead({ lines: toLines(text), star }), [onRead]);
+  const deliver = useCallback((text: Text, star: number[] | null, area: Area | null) => onRead({ lines: toLines(text, area), star }), [onRead]);
 
   const frameOutput = useFrameOutput({
     // 1440×1920: enough pixels for the small code at the bottom of the card.
@@ -84,22 +87,25 @@ export function LiveScanner({ active, torch, zoomStep, findStar, onRead, onReady
         const state = globalThis as unknown as { __wbLastRead?: number };
         if (now - (state.__wbLastRead ?? 0) >= READ_INTERVAL_MS) {
           state.__wbLastRead = now;
+          // The text is in upright coordinates, the frame has the size of the sensor's.
+          const sideways = frame.orientation === 'left' || frame.orientation === 'right';
+          const area = frameArea ? areaInImage(frameArea.frame, frameArea.screen, { width: sideways ? frame.height : frame.width, height: sideways ? frame.width : frame.height }) : null;
           let star: number[] | null = null;
           if (findStar) {
             try {
-              star = readStarPatch(frame, text);
+              star = readStarPatch(frame, text, area);
             } catch {
               // Pixels not readable on this phone: the version is checked by hand in the review.
             }
           }
-          scheduleOnRN(deliver, text, star);
+          scheduleOnRN(deliver, text, star, area);
         }
       } catch {
         // A frame ML Kit could not read: the next one will do.
       } finally {
         frame.dispose();
       }
-    }, [scanText, deliver, findStar]),
+    }, [scanText, deliver, findStar, frameArea]),
   });
 
   if (!device || !plugin) return null;

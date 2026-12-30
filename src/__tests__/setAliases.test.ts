@@ -22,7 +22,8 @@ describe('expansionsFor', () => {
   const magic = list('Commander', 'Legends', 'Commander: Innistrad Crimson Vow', 'Commander: Innistrad Crimson Vow Collectors', 'Commander: Aetherdrift', 'Aetherdrift', 'Aetherdrift Collectors',
     'Aetherdrift Promos', 'Aetherdrift Prerelease', 'Ixalan', 'Ixalan Prerelease', 'Mystical Archive', 'Secrets of Strixhaven Mystical Archive', 'The Lord of the Rings', 'The Lord of the Rings Collectors');
   it.each([
-    ['Aetherdrift', ['Aetherdrift', 'Aetherdrift Collectors']],
+    ['Aetherdrift', ['Aetherdrift', 'Aetherdrift Collectors', 'Aetherdrift Promos']],
+    ['Aetherdrift Tokens', ['Aetherdrift', 'Aetherdrift Collectors']],
     ['Aetherdrift Commander', ['Commander: Aetherdrift']],
     ['Aetherdrift Promos', ['Aetherdrift Promos', 'Aetherdrift Prerelease']],
     ['Ixalan Promos', ['Ixalan Prerelease']],
@@ -39,4 +40,9 @@ describe('expansionsFor', () => {
     expect(names('pokemon', list('Advent of Arceus', 'Platinum Arceus'), 'Arceus')).toEqual(['Platinum Arceus']);
     expect(names('riftbound', list('Judge Promos', 'Promos'), 'Riftbound Judge Promotional Cards')).toEqual(['Judge Promos']);
   });
+});
+
+it('looks for Magic promos numbered after the set among the Buy a Box ones, last', () => {
+  expect(names('magic', list('Buy a Box', 'Core Set 2021', 'Core Set 2021 Collectors'), 'Core Set 2021')).toEqual(['Core Set 2021', 'Core Set 2021 Collectors', 'Buy a Box']);
+  expect(names('magic', list('Buy a Box'), 'Unknown Set')).toEqual([]);
 });

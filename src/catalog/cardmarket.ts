@@ -9,6 +9,8 @@ import type { OnePieceMatch } from './onepieceOffers';
 import { scryfallCollection, type ScryfallCard } from './scryfall';
 import { pokemonCardId } from './pokemon';
 import { yugiohPasscode } from './yugioh';
+import { MAGIC_TOKEN_PRICES_URL } from './config';
+import { isTokenSet } from './offers';
 
 /**
  * Cardmarket prices, read from the free catalogs that republish them (Cardmarket itself offers no
@@ -33,11 +35,13 @@ function toNumber(value: unknown): number | null {
 
 // --- Magic ---------------------------------------------------------------------------------------
 
-async function magicPrices(cards: BinderCard[], result: Record<number, MarketPrice>, renewal?: Renewal) {
-  const ids = [...new Set(cards.map((card) => card.externalId).filter((id): id is string => Boolean(id)))];
-  if (!ids.length) return;
-  // One entry per printing: a new card only fetches its own price.
-  const byId = await cachedEach('cardmarket:scryfall:v2', ids, async (missing) => {
+type MagicEntry = Pick<ScryfallCard, 'prices'> & { fromEnglish: boolean; englishId?: string; marketId?: number };
+
+/** What Scryfall says of each printing, by its id: one entry each, so a new card only fetches its own. */
+async function magicEntries(cards: BinderCard[], renewal?: Renewal): Promise<Record<string, MagicEntry | null>> {
+  const ids = [...new Set(cards.filter((card) => card.source === 'scryfall').map((card) => card.externalId).filter((id): id is string => Boolean(id)))];
+  if (!ids.length) return {};
+  return cachedEach('cardmarket:scryfall:v3', ids, async (missing) => {
     const owned = await scryfallCollection(missing.map((id) => ({ id })));
     // Non-English printings carry no prices on Scryfall: read the English printing of the same number.
     const needEnglish = owned.filter((card) => card.lang !== 'en' && card.set && card.collector_number);
@@ -45,18 +49,53 @@ async function magicPrices(cards: BinderCard[], result: Record<number, MarketPri
       ? await scryfallCollection(needEnglish.map((card) => ({ set: card.set as string, collector_number: card.collector_number as string })))
       : [];
     const englishByNumber = new Map(english.map((card) => [`${card.set}:${card.collector_number}`, card]));
-    const map: Record<string, Pick<ScryfallCard, 'prices'> & { fromEnglish: boolean }> = {};
+    const map: Record<string, MagicEntry> = {};
     for (const card of owned) {
       const en = card.lang !== 'en' ? englishByNumber.get(`${card.set}:${card.collector_number}`) : undefined;
       map[card.id] = {
         prices: en?.prices ?? card.prices,
         fromEnglish: Boolean(en),
+        englishId: en?.id,
+        marketId: en?.cardmarket_id ?? card.cardmarket_id,
       };
     }
     return map;
   }, 24 * HOUR, renewal);
+}
+
+/** The English printing and the Cardmarket product of each Magic card, which find it on CardTrader. */
+export async function magicLinks(cards: BinderCard[]): Promise<Map<number, { englishId?: string; marketId?: number }>> {
+  const byId = await magicEntries(cards).catch(() => ({} as Record<string, MagicEntry | null>));
+  return new Map(cards.flatMap((card) => {
+    const found = card.externalId ? byId[card.externalId] : null;
+    return found ? [[card.id, found] as const] : [];
+  }));
+}
+
+/** Normal and foil trend by Scryfall id, and whether the product is certainly that token. */
+type TokenPrices = Record<string, [number | null, number | null, 0 | 1]>;
+/** Tokens, emblems and dungeons, which Scryfall does not link to Cardmarket. */
+function tokenPrices(renewal?: Renewal): Promise<TokenPrices> {
+  return cached('cardmarket:magicTokens:v1', async () => {
+    const response = await fetch(MAGIC_TOKEN_PRICES_URL, { headers: { Accept: 'application/json' } });
+    if (!response.ok) throw new Error(`Prezzi dei token non disponibili (${response.status}).`);
+    return ((await response.json()) as { prices?: TokenPrices }).prices ?? {};
+  }, 24 * HOUR, renewal);
+}
+
+async function magicPrices(cards: BinderCard[], result: Record<number, MarketPrice>, renewal?: Renewal) {
+  if (!cards.length) return;
+  const byId = await magicEntries(cards, renewal);
+  const unpriced = (card: BinderCard) => { const found = byId[card.externalId ?? '']; return !toNumber(found?.prices?.eur) && !toNumber(found?.prices?.eur_foil); };
+  const tokens = cards.some((card) => isTokenSet(card.setName) && unpriced(card)) ? await tokenPrices(renewal).catch(() => null) : null;
   for (const card of cards) {
     const found = card.externalId ? byId[card.externalId] : undefined;
+    const token = card.externalId && unpriced(card) ? tokens?.[card.externalId] : undefined;
+    if (token) {
+      const market = fromGuide(card, [token[0], token[1]]);
+      result[card.id] = { ...market, note: [market.note, token[2] ? undefined : 'versione stimata'].filter(Boolean).join(' · ') || undefined };
+      continue;
+    }
     if (!found) continue;
     const normal = toNumber(found.prices?.eur);
     const foil = toNumber(found.prices?.eur_foil);

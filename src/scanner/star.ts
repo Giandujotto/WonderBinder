@@ -4,6 +4,8 @@
  * only hands over a small grey patch.
  */
 
+import { isInArea, type Area } from './ocr';
+
 /**
  * The patch, measured in widths of one character of the code, from the right end of the code
  * (x to the right) and its middle line (y downwards). The star is centred at about (1.4, -1.5).
@@ -102,7 +104,7 @@ type ReadText = { blocks: { lines: { elements: { elementText: string; elementCor
  * Grey pixels right of a One Piece code, where alternate arts print a star, following the tilt of
  * the code. Null when there is no code or the pixels cannot be read.
  */
-export function readStarPatch(frame: PixelFrame, text: ReadText): number[] | null {
+export function readStarPatch(frame: PixelFrame, text: ReadText, area: Area | null = null): number[] | null {
   'worklet';
   const { left, top, step, size } = PATCH;
   let corners: { x: number; y: number }[] | undefined;
@@ -111,7 +113,8 @@ export function readStarPatch(frame: PixelFrame, text: ReadText): number[] | nul
     for (const line of block.lines) {
       for (const element of line.elements) {
         // Only the code alone: its right end is the reference point.
-        if (/^((OP|0P|ST|EB|PRB)[0-9OI]{2}|P)[-–—][0-9OISB]{3}$/i.test(element.elementText)) {
+        const point = element.elementCornerPoints?.[0];
+        if (/^((OP|0P|ST|EB|PRB)[0-9OI]{2}|P)[-–—][0-9OISB]{3}$/i.test(element.elementText) && (!point || isInArea(point.x, point.y, area))) {
           corners = element.elementCornerPoints;
           length = element.elementText.length;
         }

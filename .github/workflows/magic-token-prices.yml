@@ -1,0 +1,34 @@
+name: Magic token prices
+
+# Cardmarket publishes its prices every day as files too large for a phone, and Scryfall does not link
+# tokens, emblems and dungeons to them. This keeps only those, on the `magic-data` branch.
+# The app downloads the file from MAGIC_TOKEN_PRICES_URL (see src/catalog/config.ts).
+on:
+  schedule:
+    - cron: '40 4 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Build prices
+        # On an error nothing is published: yesterday's prices stay in place.
+        run: node scripts/build-magic-token-prices.mjs /tmp/magic-token-prices.json
+      - name: Publish to magic-data branch
+        run: |
+          mkdir /tmp/publish && cd /tmp/publish
+          git init -q -b magic-data
+          cp /tmp/magic-token-prices.json .
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add magic-token-prices.json
+          git commit -q -m "Token prices $(date -u +%F)"
+          git push -f "https://x-access-token:${{ secrets.GITHUB_TOKEN }}@github.com/${{ github.repository }}.git" magic-data

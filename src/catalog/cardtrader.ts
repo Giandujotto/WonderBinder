@@ -2,7 +2,7 @@ import { Platform } from 'react-native';
 import * as SecureStore from 'expo-secure-store';
 import type { BinderCard } from '../db/cards';
 import { cached, inBatches, readCached, writeCached, type Renewal } from './cache';
-import { getCardmarketPrices, onePieceMatches } from './cardmarket';
+import { getCardmarketPrices, magicLinks, onePieceMatches } from './cardmarket';
 import { loadLorcana } from './lorcana';
 import { onePieceBlueprints, onePieceExpansion, onePiecePromoExpansions, type OnePieceMatch } from './onepieceOffers';
 import { artOf, closestOffer, farAboveMarket, isTokenSet, looksAlternate, normalize, numberKey, tokenNumberKey, type PriceMatch } from './offers';
@@ -244,11 +244,13 @@ type Candidates = {
 };
 
 /** The blueprints that can be this card, by what they say of themselves, before reading any offer. */
-function candidatesOf(card: BinderCard, blueprints: ApiRecord[], lorcanaId: number | undefined, onePiece: OnePieceMatch | undefined, expansionName: string): Candidates {
-  // Magic: the Scryfall id identifies the printing, but CardTrader links the English one, so an
-  // Italian copy falls back to name and collector number. Lorcana: the catalog gives CardTrader's own id.
-  const exact = card.source === 'scryfall' && card.externalId
-    ? blueprints.filter((blueprint) => blueprint.scryfall_id === card.externalId)
+function candidatesOf(card: BinderCard, blueprints: ApiRecord[], lorcanaId: number | undefined, onePiece: OnePieceMatch | undefined, expansionName: string, magic: { englishId?: string; marketId?: number } | undefined): Candidates {
+  // Magic: the Scryfall id identifies the printing, and CardTrader links the English one; else the
+  // Cardmarket product. Failing both, name and collector number. Lorcana: the catalog gives CardTrader's own id.
+  const linked = (test: (blueprint: ApiRecord) => boolean) => (card.source === 'scryfall' && card.externalId ? blueprints.filter(test) : []);
+  const byScryfall = linked((blueprint) => Boolean(blueprint.scryfall_id) && (blueprint.scryfall_id === card.externalId || blueprint.scryfall_id === magic?.englishId));
+  const exact = card.source === 'scryfall'
+    ? byScryfall.length ? byScryfall : linked((blueprint) => magic?.marketId !== undefined && Array.isArray(blueprint.card_market_ids) && blueprint.card_market_ids.map(Number).includes(magic.marketId))
     : lorcanaId !== undefined ? blueprints.filter((blueprint) => Number(blueprint.id) === lorcanaId) : [];
   if (exact.length) return { blueprints: exact, sure: true };
   if (card.game === 'onepiece') {
@@ -358,6 +360,8 @@ export async function getCardTraderPrices(
     getCardmarketPrices(missing.filter((card) => card.game === 'magic')).catch(() => ({} as Awaited<ReturnType<typeof getCardmarketPrices>>)),
   ]);
 
+  const magic = await magicLinks(missing.filter((card) => card.game === 'magic'));
+
   const byGame = new Map<string, ApiRecord[]>();
   const expansionsOfGame = (gameId: string) => {
     const known = byGame.get(gameId);
@@ -425,7 +429,7 @@ export async function getCardTraderPrices(
       if (!isActive()) return;
       const expansionName = String(catalog.expansions.find((item) => Number(item.id) === expansionId)?.name ?? '');
       let stored = await loadBlueprints(expansionId, headers);
-      const look = () => group.map((search) => ({ search, found: candidatesOf(search.card, stored.list, lorcanaIds.get(search.card.id), onePiece.get(search.card.id), expansionName) }));
+      const look = () => group.map((search) => ({ search, found: candidatesOf(search.card, stored.list, lorcanaIds.get(search.card.id), onePiece.get(search.card.id), expansionName, magic.get(search.card.id)) }));
       let looked = look();
       // A card missing from an old copy may have been added since.
       if (looked.some(({ found }) => !found.blueprints.length) && Date.now() - stored.at > maxAge) {

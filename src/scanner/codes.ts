@@ -142,7 +142,7 @@ export function collectorNumbers(lines: OcrLine[], setLine: OcrLine, setText: st
 
 // --- Magic frames without a set code: "Illus. Rebecca Guay / © 1993-1998 Wizards of the Coast, Inc. 229/350" ---
 
-/** `year` is missing when it was not readable: then only a number makes the line useful. */
+/** With only the artist when the last line was not read. `year` is missing when it was not readable: then only a number makes the line useful. */
 export type MagicOldFrame = { year?: number; number?: string; artist?: string };
 
 /** Copyright year, number and artist from the bottom of the old frames, and of the "retro" ones of today. */
@@ -170,12 +170,26 @@ export function readMagicOldFrame(lines: OcrLine[]): MagicOldFrame | null {
     }
     if (!year && !number) continue;
     const above = lines.filter((other) => other.top < line.top && line.top - other.top <= height * 4).sort((a, b) => b.top - a.top);
-    const credit = above.map((other) => other.text.match(/^\W*[il1|!]{2,4}us[.,:;]?\s*(.{3,})$/i)?.[1]).find(Boolean)
+    const credit = above.map(illustrator).find(Boolean)
       // Between 2003 and 2014 a small brush takes the place of "Illus.".
       ?? above.map((other) => other.text.replace(/^[^\p{L}]+/u, '').trim()).find((text) => (text.match(/\p{L}/gu)?.length ?? 0) >= 5 && !/\d/.test(text));
     return { ...(year ? { year } : {}), ...(number ? { number } : {}), ...(credit ? { artist: credit.trim() } : {}) };
   }
-  return null;
+  // The small line of the owner was not read: only these frames write "Illus.", so the artist still helps.
+  const artist = [...lines].sort((a, b) => b.top - a.top).map(illustrator).find(Boolean);
+  return artist ? { artist } : null;
+}
+
+/** "Illus. Rebecca Guay" → Rebecca Guay. */
+const illustrator = (line: Pick<OcrLine, 'text'>) => line.text.match(/^\W*[il1|!]{2,4}us[.,:;]?\s*(.{3,})$/i)?.[1]?.trim();
+
+/** How much of a rules text is among the lines read, 0 to 1: it is the most readable part of the old frames. */
+export function textSeen(text: string, lines: Pick<OcrLine, 'text'>[]): number {
+  const wordsOf = (value: string) => new Set(plain(value.replace(/\{.*?\}/g, ' ')).split(/[^a-z0-9]+/).filter((word) => word.length >= 4));
+  const wanted = [...wordsOf(text)];
+  if (wanted.length < 4) return 0;
+  const read = wordsOf(lines.map((line) => line.text).join(' '));
+  return wanted.filter((word) => read.has(word)).length / wanted.length;
 }
 
 // --- One Piece: card code at the bottom right, e.g. "OP01-024" or "ST10-005" ----------------

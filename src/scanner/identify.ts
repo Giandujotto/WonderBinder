@@ -10,7 +10,7 @@ import { ensureYugiohIndex, findYugiohIdsByName, findYugiohPrintByCode, getYugio
 import type { OcrLine, ScanRead } from './ocr';
 import { NEW_GAMES } from './newGames';
 import { STAR_LIKENESS, starLikeness } from './star';
-import { collectorNumbers, guessName, nameMatches, readMagicExtraKind, readMagicOldFrame, readMagicSetLine, readsAsOnePieceSpecial, readsAsToken, readOnePieceCode, readOnePieceRarity, readYugiohCodes } from './codes';
+import { collectorNumbers, guessName, nameMatches, readMagicExtraKind, readMagicOldFrame, readMagicSetLine, readsAsOnePieceSpecial, readsAsToken, readOnePieceCode, readOnePieceRarity, readYugiohCodes, textSeen } from './codes';
 
 export { guessName } from './codes';
 
@@ -182,7 +182,7 @@ function cardsNumbered(number: string, year: number) {
 
 /**
  * Old and "retro" frames. Year and number leave a handful of cards in all of Magic: name or artist say
- * which, and the artist matters most because the old lettering of the names is hard to read. Cards
+ * which, and artist and rules text matter most because the old lettering of the names is hard to read. Cards
  * before 1998 have no number either: name and year give the set.
  */
 async function identifyOldFrame(lines: OcrLine[], name: string): Promise<ScanResult | null> {
@@ -194,29 +194,32 @@ async function identifyOldFrame(lines: OcrLine[], name: string): Promise<ScanRes
       card: item.card,
       named: nameSeen(item.card, lines, name),
       drawn: Boolean(artist && item.artist && nameMatches({ name: item.artist }, artist)),
+      told: textSeen(item.text ?? '', lines),
     }));
-    const score = (item: { named: boolean; drawn: boolean }) => (item.named ? 2 : 0) + (item.drawn ? 1 : 0);
+    // English and Italian are two entries with the same artist: name and text say which one it is.
+    const score = (item: (typeof scored)[number]) => (item.named ? 2 : 0) + (item.told >= 0.5 ? 2 : 0) + (item.drawn ? 1 : 0);
     const most = Math.max(0, ...scored.map(score));
-    const best = scored.filter((item) => score(item) === most);
-    // The same artist can have two cards with that number: without the name there is no telling.
-    if (most >= 2 || (most === 1 && best.length === 1)) {
-      let { card } = best[0];
-      let sure = most === 3;
-      if (!best[0].named && card.setCode) {
-        const italian = await printing(card.setCode, number, 'it');
-        if (italian?.language === 'it' && nameSeen(italian, lines, name)) { card = italian; sure = true; }
-      }
-      const several = best.length > 1;
-      return { kind: 'card', card, via: 'code', language: card.language, confirm: !sure || several, guessed: several, checkVersion: several };
+    const best = scored.filter((item) => score(item) === most).sort((a, b) => b.told - a.told || Number(b.card.language === 'en') - Number(a.card.language === 'en'));
+    const several = new Set(best.map((item) => `${item.card.setCode}/${item.card.nameEn}`)).size > 1;
+    // The same artist can have two cards with that number: without name or text there is no telling.
+    if (most >= 2 || (most === 1 && !several)) {
+      const { card } = best[0];
+      return { kind: 'card', card, via: 'code', language: card.language, confirm: most < 3 || several, guessed: several, checkVersion: several };
     }
   }
   const byName = name ? await cardNamed(name) : null;
   if (!byName || !nameMatches(byName, name)) return null;
   const printings = await scryfallProvider.getPrintings(byName).catch(() => []);
   const released = (when: number) => printings.filter((item) => Number(item.setReleasedAt?.slice(0, 4)) === when);
-  // Without the year, the number of a card with that name.
-  const inYear = !year ? printings.filter((item) => item.collectorNumber === number) : released(year).length ? released(year) : released(year + 1);
+  const byArtist = (list: typeof printings) => list.filter((item) => item.oldFrame && artist && item.artist && nameMatches({ name: item.artist }, artist));
+  // Without the year, the number of a card with that name; without both, its artist on an old frame.
+  let inYear = year ? (released(year).length ? released(year) : released(year + 1)) : number ? printings.filter((item) => item.collectorNumber === number) : byArtist(printings);
   if (!inYear.length) return null;
+  // The same set can have the card in the frame of today too: what was read tells them apart.
+  const narrow = (list: typeof printings) => { if (list.length) inYear = list; };
+  narrow(inYear.filter((item) => number && item.collectorNumber === number));
+  if (number || lines.some((line) => /^\W*[il1|!]{2,4}us\b/i.test(line.text))) narrow(inYear.filter((item) => item.oldFrame));
+  narrow(byArtist(inYear));
   const inEnglish = normalizeText(byName.nameEn) === normalizeText(name) || !inYear.some((item) => item.language === 'it' && nameSeen(item, lines, name));
   const card = inYear.find((item) => item.language === (inEnglish ? 'en' : 'it')) ?? inYear[0];
   // Still a guess: a modern card whose code was not read yet also shows its year.

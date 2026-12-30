@@ -20,6 +20,8 @@ type ScryfallCard = {
   set?: string;
   released_at?: string;
   collector_number?: string;
+  cardmarket_id?: number;
+  frame?: string;
   artist?: string;
   image_uris?: ScryfallImages;
   card_faces?: (ScryfallFace & { image_uris?: ScryfallImages })[];
@@ -91,6 +93,9 @@ function promoLabel(types: string[]) {
   return undefined;
 }
 
+/** Frames without the set code at the bottom, those of the "retro" reprints included. */
+const OLD_FRAMES = new Set(['1993', '1997', '2003']);
+
 export function mapCard(card: ScryfallCard): CatalogCard {
   const image = card.image_uris ?? card.card_faces?.[0]?.image_uris;
   const finishes = (card.finishes ?? []).map((finish) => FINISHES[finish] ?? finish).join('/');
@@ -121,6 +126,8 @@ export function mapCard(card: ScryfallCard): CatalogCard {
     typeLine: (card.lang === 'it' ? card.printed_type_line : undefined) ?? card.type_line,
     printsSearchUrl: card.oracle_id,
     finishLabel: finish || undefined,
+    artist: card.artist,
+    oldFrame: OLD_FRAMES.has(card.frame ?? '') || undefined,
   };
 }
 
@@ -142,9 +149,12 @@ export async function scryfallPrinting(setCode: string, number: string, lang?: s
  * the "retro" ones of today): they say only copyright year, number and artist. The copyright can be of
  * the year before the release.
  */
-export async function scryfallByNumber(number: string, year: number): Promise<{ card: CatalogCard; artist?: string }[]> {
-  const page = await requestJson(searchUrl(`cn:${number} (year=${year} or year=${year + 1}) (frame:1993 or frame:1997 or frame:2003)`, 'prints'));
-  return (page?.data ?? []).filter((card) => card.collector_number === number).map((card) => ({ card: mapCard(card), artist: card.artist }));
+export async function scryfallByNumber(number: string, year: number): Promise<{ card: CatalogCard; artist?: string; text?: string }[]> {
+  const page = await requestJson(searchUrl(`cn:${number} (year=${year} or year=${year + 1}) (frame:1993 or frame:1997 or frame:2003) (lang:en or lang:it)`, 'prints'));
+  return (page?.data ?? []).filter((card) => card.collector_number === number).map((card) => {
+    const faces = card.card_faces ?? [card];
+    return { card: mapCard(card), artist: card.artist, text: faces.map((face) => face.printed_text ?? face.oracle_text ?? '').join('\n') };
+  });
 }
 
 export type ScryfallSetMark = { code: string; name: string; icon: string };
@@ -239,7 +249,7 @@ export const scryfallProvider: CardCatalogProvider = {
     const oracleId = card.printsSearchUrl
       ?? ((await requestJson(`${API_ROOT}/cards/${encodeURIComponent(card.externalId)}`, signal).catch(() => null)) as ScryfallCard | null)?.oracle_id;
     if (!oracleId) return [card];
-    return cached(`scryfall:prints:v3:${oracleId}`, async () => {
+    return cached(`scryfall:prints:v4:${oracleId}`, async () => {
       // Basic lands have over 1200 printings: the other pages are asked together, not one after the other.
       const url = searchUrl(`oracleid:${oracleId} (lang:it or lang:en)`, 'prints');
       const first = await requestJson(url, signal);

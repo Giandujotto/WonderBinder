@@ -2,7 +2,7 @@
  * CardTrader's expansions for a set of our catalogs. The two name many sets differently, and one of our
  * sets can be split there ("Aetherdrift" and "Aetherdrift Collectors"). Pure, so it can be tested.
  */
-import { findExpansion, normalize } from './offers';
+import { findExpansion, isTokenSet, normalize } from './offers';
 
 type Expansion = { name?: unknown; code?: unknown };
 /** Our set name, and the expansions to look in, in order. "$1" is the first group of the expression. */
@@ -122,6 +122,11 @@ export function expansionsFor<T extends Expansion>(game: string, expansions: T[]
     for (const item of [...found]) {
       add(named(`${String(item.name)} Collectors`));
       if (/ Promos$/.test(String(item.name))) add(named(String(item.name).replace(/ Promos$/, ' Prerelease')));
+    }
+    // The promos numbered after the set (M21 #278, IKO #275) are apart there, those of every set together.
+    if (found.length && !isTokenSet(setName)) {
+      add(named(`${String(found[0].name)} Promos`));
+      add(named('Buy a Box'));
     }
   }
   return found;

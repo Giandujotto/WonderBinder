@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState, type ComponentRef } from 'react';
 import { router, useLocalSearchParams } from 'expo-router';
 import { useSQLiteContext } from 'expo-sqlite';
 import * as Haptics from 'expo-haptics';
@@ -8,7 +8,7 @@ import { confirmAction, notify } from '../src/dialogs';
 import { getGame } from '../src/db/cards';
 import { BoltIcon, CardArt, CloseIcon } from '../src/components/ui';
 import { normalizeText } from '../src/catalog/cache';
-import type { ScanRead } from '../src/scanner/ocr';
+import type { Area, ScanRead } from '../src/scanner/ocr';
 import { LiveScanner, useScannerPermission, ZOOM_FACTORS } from '../src/scanner/LiveScanner';
 import { onePiecePrintings } from '../src/catalog/onepiece';
 import { identifyCard } from '../src/scanner/identify';
@@ -74,6 +74,20 @@ export default function CameraScreen() {
   const [torch, setTorch] = useState(false);
   const [zoomStep, setZoomStep] = useState(0);
   const [running, setRunning] = useState(true);
+  /** Where the frame is over the preview: only the text inside it is read. */
+  const screenRef = useRef<ComponentRef<typeof View>>(null);
+  const scanFrameRef = useRef<ComponentRef<typeof View>>(null);
+  const [frameArea, setFrameArea] = useState<{ frame: Area; screen: { width: number; height: number } } | null>(null);
+  const measureFrame = () => {
+    screenRef.current?.measureInWindow((screenX, screenY, screenWidth, screenHeight) => {
+      scanFrameRef.current?.measureInWindow((x, y, frameWidth, frameHeight) => {
+        if (!screenWidth || !frameWidth) return;
+        const left = x - screenX;
+        const top = y - screenY;
+        setFrameArea({ frame: { left, top, right: left + frameWidth, bottom: top + frameHeight }, screen: { width: screenWidth, height: screenHeight } });
+      });
+    });
+  };
   // Coming back from the review keeps the cards already found.
   const [initialCards] = useState<ScannedCard[]>(() => {
     const carried = peekScannedCards();
@@ -307,12 +321,13 @@ export default function CameraScreen() {
   const statusColor = status.kind === 'found' ? game.color : status.kind === 'again' ? colors.textSecondary : colors.text;
 
   return (
-    <View style={styles.screen}>
+    <View ref={screenRef} style={styles.screen} onLayout={measureFrame} collapsable={false}>
       <LiveScanner
         active={running}
         torch={torch}
         zoomStep={zoomStep}
         findStar={game.id === 'onepiece'}
+        frameArea={frameArea}
         onRead={onRead}
         onReady={() => setCameraReady(true)}
         onUnavailable={onUnavailable}
@@ -346,13 +361,13 @@ export default function CameraScreen() {
           </View>
         </View>
 
-        <View style={styles.frameArea} pointerEvents="none">
+        <View style={styles.frameArea} pointerEvents="none" onLayout={measureFrame}>
           {/* Above the frame: below it, it would cover the code printed at the bottom of the card. */}
           <View style={styles.statusPill}>
             {running && status.kind !== 'found' ? <ActivityIndicator size="small" color={game.color} /> : null}
             <Text style={[styles.statusText, { color: statusColor }]} numberOfLines={1}>{running ? status.text : 'In pausa'}</Text>
           </View>
-          <View style={[styles.scanFrame, { borderColor: status.kind === 'found' ? game.color : '#FFFFFF88' }]}>
+          <View ref={scanFrameRef} onLayout={measureFrame} collapsable={false} style={[styles.scanFrame, { borderColor: status.kind === 'found' ? game.color : '#FFFFFF88' }]}>
             <View style={[styles.corner, styles.cornerTL, { borderColor: game.color }]} />
             <View style={[styles.corner, styles.cornerTR, { borderColor: game.color }]} />
             <View style={[styles.corner, styles.cornerBL, { borderColor: game.color }]} />

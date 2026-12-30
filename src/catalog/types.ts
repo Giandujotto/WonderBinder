@@ -23,6 +23,9 @@ export type CatalogCard = {
   typeLine?: string;
   printsSearchUrl?: string;
   finishLabel?: string;
+  /** Magic: the illustrator, and whether the frame has no set code at the bottom. */
+  artist?: string;
+  oldFrame?: boolean;
   /** One Piece: price of this version on the US market, in dollars, and the day it was read. */
   marketUsd?: number;
   marketUsdDate?: string;

@@ -10,7 +10,7 @@ jest.mock('expo-sqlite/kv-store', () => ({ __esModule: true, default: {
 } }));
 jest.mock('expo-secure-store', () => ({ getItemAsync: async () => 'token' }));
 jest.mock('react-native', () => ({ Platform: { OS: 'android' } }));
-jest.mock('../catalog/cardmarket', () => ({ getCardmarketPrices: async () => ({}), onePieceMatches: async () => new Map() }));
+jest.mock('../catalog/cardmarket', () => ({ getCardmarketPrices: async () => ({}), onePieceMatches: async () => new Map(), magicLinks: async (cards: { id: number }[]) => new Map(cards.map((item) => [item.id, { englishId: `english-${item.id}`, marketId: 9000 + item.id }])) }));
 jest.mock('../catalog/lorcana', () => ({ loadLorcana: async () => null }));
 
 const card = (id: number, overrides: Partial<BinderCard> = {}): BinderCard => ({
@@ -24,12 +24,16 @@ const expansions = [
   { id: 1, game_id: 4, name: '2025 Mega-Tin Mega Pack' },
   { id: 2, game_id: 1, name: 'Aetherdrift' },
   { id: 3, game_id: 1, name: 'Aetherdrift Collectors' },
+  { id: 5, game_id: 1, name: 'Core Set 2021' },
+  { id: 6, game_id: 1, name: 'Buy a Box' },
   ...Array.from({ length: 40 }, (_, index) => ({ id: 100 + index, game_id: 4, name: `Set number ${index}` })),
 ];
 const blueprints: Record<string, unknown[]> = {
   1: [{ id: 11, name: 'Terrors of the Afterroot', fixed_properties: { collector_number: 'MP25-EN325' } }, { id: 12, name: 'Another', fixed_properties: { collector_number: 'MP25-EN001' } },
     ...Array.from({ length: 20 }, (_, index) => ({ id: 1000 + index, name: `Card ${index}` }))],
   2: [{ id: 21, name: 'Ketramose', scryfall_id: 'normal', fixed_properties: { collector_number: '1' } }],
+  5: [{ id: 51, name: 'Another card' }],
+  6: [{ id: 61, name: 'Rin and Seri', scryfall_id: 'english-1' }, { id: 62, name: 'Godzilla, King of the Monsters', card_market_ids: [9002] }],
   3: [{ id: 31, name: 'Ketramose', scryfall_id: 'borderless', fixed_properties: { collector_number: '301' } }],
 };
 for (let index = 0; index < 40; index++) blueprints[100 + index] = [{ id: 5000 + index, name: `Single ${index}` }];
@@ -137,4 +141,13 @@ it('asks again by hand before the day is over, keeping the old price when it fai
   expect(done).toMatchObject({ asked: 2, failed: 0 });
   expect(requests).toContain('marketplace/products?blueprint_id=11');
   clock.mockRestore();
+});
+
+it('finds Italian Buy a Box promos from the English printing or the Cardmarket product', async () => {
+  const magic = { game: 'magic', source: 'scryfall', setName: 'Core Set 2021', rarity: null } as Partial<BinderCard>;
+  const { prices } = await load()([
+    card(1, { ...magic, name: 'Rin e Seri, Inseparabili', nameEn: 'Rin and Seri, Inseparable', externalId: 'italian-1', collectorNumber: '278' }),
+    card(2, { ...magic, name: 'Zilortha, Incarnazione della Forza', nameEn: 'Zilortha, Strength Incarnate', externalId: 'italian-2', collectorNumber: '275' }),
+  ]);
+  expect([prices[1]?.price, prices[2]?.price]).toEqual([6.1, 6.2]);
 });

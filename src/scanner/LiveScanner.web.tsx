@@ -13,6 +13,7 @@ export function LiveScanner({ onUnavailable }: {
   torch: boolean;
   zoomStep: number;
   findStar?: boolean;
+  frameArea: unknown;
   onRead: (read: ScanRead) => void;
   onReady?: () => void;
   onUnavailable?: () => void;
